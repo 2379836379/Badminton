@@ -28,3 +28,5 @@ cd /root/autodl-tmp
 git clone --branch v2.3.2 --depth 1 https://github.com/isaac-sim/IsaacLab.git
 cd IsaacLab
 ./isaaclab.sh --install rsl-rl
+
+git config --global url."git@github.com:".insteadOf "https://github.com/"
