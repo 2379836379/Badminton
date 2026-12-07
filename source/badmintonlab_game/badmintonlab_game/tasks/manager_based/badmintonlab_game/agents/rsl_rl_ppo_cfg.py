@@ -27,7 +27,7 @@ class AmpPpoAlgorithmCfg(RslRlPpoAlgorithmCfg):
     amp_policy_samples_per_step: int = 256
     amp_batch_size: int = 512
     amp_discriminator_updates: int = 1
-    amp_discriminator_update_interval: int = 16
+    amp_discriminator_update_interval: int = 2
     amp_replay_rollouts: int = 8
     amp_expert_noise_std: float = 0.02
     amp_gradient_penalty: float = 10.0

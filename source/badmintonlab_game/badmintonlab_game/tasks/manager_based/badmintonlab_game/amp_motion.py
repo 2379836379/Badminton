@@ -232,5 +232,14 @@ class ReferenceMotionDataset:
     def sample(self, num_samples: int) -> torch.Tensor:
         if num_samples <= 0:
             raise ValueError(f"num_samples must be positive, got {num_samples}")
-        indices = torch.randint(self.transitions.shape[0], (num_samples,), device=self.transitions.device)
-        return self.transitions[indices]
+        device = self.transitions.device
+        clip_indices = torch.randint(len(self.clip_transitions), (num_samples,), device=device)
+        samples = torch.empty((num_samples, self.transition_dim), device=device)
+        for clip_index, clip in enumerate(self.clip_transitions):
+            selected = clip_indices == clip_index
+            selected_count = int(selected.sum().item())
+            if selected_count == 0:
+                continue
+            transition_indices = torch.randint(clip.shape[0], (selected_count,), device=device)
+            samples[selected] = clip[transition_indices]
+        return samples
