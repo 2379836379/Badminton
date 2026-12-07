@@ -34,7 +34,6 @@ simulation_app = app_launcher.app
 
 import gymnasium as gym
 import torch
-from rsl_rl.runners import OnPolicyRunner
 
 from isaaclab.envs import ManagerBasedRLEnvCfg
 from isaaclab.utils.assets import retrieve_file_path
@@ -44,6 +43,7 @@ from isaaclab_tasks.utils import get_checkpoint_path
 from isaaclab_tasks.utils.hydra import hydra_task_config
 
 import badmintonlab_game.tasks  # noqa: F401
+from badmintonlab_game.tasks.manager_based.badmintonlab_game.agents.amp_runner import AMPOnPolicyRunner
 from badmintonlab_game.tasks.manager_based.badmintonlab_game.shared_policy_wrapper import SharedPolicyVecEnvWrapper
 
 from common import prepare_agent_cfg
@@ -98,7 +98,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlOnPolicyRunnerCfg):
             )
         env = SharedPolicyVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
         print(f"[INFO] Self-play: {env.court_count} courts, {env.num_envs} player samples per step.")
-        runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=log_dir, device=agent_cfg.device)
+        runner = AMPOnPolicyRunner(env, agent_cfg.to_dict(), log_dir=log_dir, device=agent_cfg.device)
         if os.path.isdir(os.path.join(os.path.dirname(__file__), "..", "..", ".git")):
             runner.add_git_repo_to_log(__file__)
         if resume_path:

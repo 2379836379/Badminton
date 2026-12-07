@@ -11,6 +11,8 @@ from isaaclab.utils.math import quat_apply_inverse
 
 from badmintonlab_game.assets.court import is_net_fault, is_out_of_bounds
 
+from .amp_motion import AMP_TRANSITION_STEPS, T1_DOF_NAMES, build_amp_state, get_amp_state_dim
+
 
 class DualAgentBadmintonEnv(ManagerBasedRLEnv):
     """Two-player court whose learning interface is provided by SharedPolicyVecEnvWrapper."""
@@ -61,6 +63,22 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
             self.scene.sensors["racket_contact_0"],
             self.scene.sensors["racket_contact_1"],
         )
+        self._amp_joint_ids = []
+        for side, robot in enumerate(self._robots):
+            joint_ids, joint_names = robot.find_joints(list(T1_DOF_NAMES), preserve_order=True)
+            if tuple(joint_names) != T1_DOF_NAMES:
+                raise RuntimeError(
+                    f"Player {side} AMP joint order does not match the T1 reference schema: "
+                    f"expected {T1_DOF_NAMES}, got {tuple(joint_names)}"
+                )
+            self._amp_joint_ids.append(joint_ids)
+        amp_state_dim = get_amp_state_dim(len(T1_DOF_NAMES))
+        self._amp_state_history = torch.zeros(
+            (n, 2, AMP_TRANSITION_STEPS, amp_state_dim), device=self.device
+        )
+        self._amp_history_length = torch.zeros((n, 2), dtype=torch.long, device=self.device)
+        self._reset_amp_history(torch.arange(n, device=self.device))
+
         self.player_1_reward_manager = RewardManager(cfg.player_1_rewards, self)
         self._drag_k = float(cfg.shuttle_drag_k)
         self._mass = float(cfg.shuttle_mass)
@@ -97,6 +115,10 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self._update_rally_result()
         self._update_approach_state()
         self._update_return_history()
+        self._update_amp_history()
+        # Clone before reset mutates the backing history for completed courts.
+        self.extras["amp_transition"] = self._amp_state_history.flatten(2).clone()
+        self.extras["amp_valid"] = (self._amp_history_length >= AMP_TRANSITION_STEPS).clone()
         self.reset_buf = self.termination_manager.compute()
         self.reset_terminated = self.termination_manager.terminated
         self.reset_time_outs = self.termination_manager.time_outs
@@ -129,6 +151,34 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         """Update the instantaneous landed flag from the shuttlecock height."""
         local_z = self._shuttle.data.root_pos_w[:, 2] - self.scene.env_origins[:, 2]
         self.shuttle_landed.copy_(local_z <= self.cfg.shuttle_landing_detection_height)
+
+    def _compute_amp_state(self, side: int) -> torch.Tensor:
+        robot = self._robots[side]
+        joint_ids = self._amp_joint_ids[side]
+        return build_amp_state(
+            robot.data.root_lin_vel_b,
+            robot.data.root_ang_vel_b,
+            robot.data.joint_pos[:, joint_ids],
+            robot.data.joint_vel[:, joint_ids],
+        )
+
+    def _update_amp_history(self) -> None:
+        for side in range(2):
+            self._amp_state_history[:, side] = torch.roll(
+                self._amp_state_history[:, side], shifts=-1, dims=1
+            )
+            self._amp_state_history[:, side, -1] = self._compute_amp_state(side)
+        self._amp_history_length.add_(1).clamp_(max=AMP_TRANSITION_STEPS)
+
+    def _reset_amp_history(self, env_ids: Sequence[int] | torch.Tensor) -> None:
+        if len(env_ids) == 0:
+            return
+        for side in range(2):
+            initial_state = self._compute_amp_state(side)[env_ids]
+            self._amp_state_history[env_ids, side] = initial_state.unsqueeze(1)
+        # The repeated reset pose is only a seed; three subsequent control steps
+        # are required before a four-frame transition is valid for AMP.
+        self._amp_history_length[env_ids] = 1
 
     def _update_hits(self):
         """Detect valid alternating hits and advance the two-agent state machine."""
@@ -306,3 +356,5 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         new_pos = self._shuttle.data.root_pos_w[env_ids]
         self.prev_shuttle_pos_w[env_ids] = new_pos
         self.curr_shuttle_pos_w[env_ids] = new_pos
+        if hasattr(self, "_amp_state_history"):
+            self._reset_amp_history(env_ids)

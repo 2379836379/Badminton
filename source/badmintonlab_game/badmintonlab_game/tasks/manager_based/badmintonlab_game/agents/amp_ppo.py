@@ -163,8 +163,14 @@ class AMPPPO(PPO):
     ) -> None:
         amp_transition = extras.get("amp_transition")
         if amp_transition is None:
-            raise KeyError("AMP training requires amp_transition from BadmintonLabMotionEnv")
+            raise KeyError("AMP training requires amp_transition from DualAgentBadmintonEnv")
         amp_transition = amp_transition.to(self.device)
+        amp_valid = extras.get("amp_valid")
+        if amp_valid is None:
+            raise KeyError("AMP training requires amp_valid from DualAgentBadmintonEnv")
+        amp_valid = amp_valid.to(device=self.device, dtype=torch.bool)
+        if amp_valid.shape != rewards.shape:
+            raise ValueError(f"Expected amp_valid shape {tuple(rewards.shape)}, got {tuple(amp_valid.shape)}")
         if amp_transition.shape[-1] != self.reference_motions.transition_dim:
             raise ValueError(
                 f"Expected AMP transitions with {self.reference_motions.transition_dim} features, "
@@ -179,23 +185,31 @@ class AMPPPO(PPO):
         )
         # Treat style reward as a continuous-time density, matching the
         # environment's time-integrated task rewards.
+        style_reward = style_reward * amp_valid
         rewards_with_style = rewards + self.amp_reward_dt * self.amp_style_reward_weight * style_reward
 
-        sample_count = min(self.amp_policy_samples_per_step, amp_transition.shape[0])
+        valid_transitions = amp_transition[amp_valid]
+        sample_count = min(self.amp_policy_samples_per_step, valid_transitions.shape[0])
         if sample_count > 0 and not self.amp_freeze_discriminator:
-            choice = torch.randperm(amp_transition.shape[0], device=self.device)[:sample_count]
-            sample_indices = choice
+            sample_indices = torch.randperm(valid_transitions.shape[0], device=self.device)[:sample_count]
             # OnPolicyRunner collects under inference_mode. Explicitly leave it
             # so discriminator training receives ordinary tensors during update.
             with torch.inference_mode(False):
-                self._amp_policy_samples.append(amp_transition[sample_indices].detach().clone())
-        self._latest_style_reward = float(style_reward.mean().item())
-        self._latest_policy_probability = float(self._expert_probability(discriminator_output).mean().item())
+                self._amp_policy_samples.append(valid_transitions[sample_indices].detach().clone())
+        if torch.any(amp_valid):
+            self._latest_style_reward = float(style_reward[amp_valid].mean().item())
+            self._latest_policy_probability = float(
+                self._expert_probability(discriminator_output[amp_valid]).mean().item()
+            )
+        else:
+            self._latest_style_reward = 0.0
+            self._latest_policy_probability = 0.0
 
         log = extras.setdefault("log", {})
         log["Metrics/AMP/style_reward_raw"] = torch.tensor(self._latest_style_reward, device=self.device)
         log["Metrics/AMP/discriminator_frozen"] = torch.tensor(float(self.amp_freeze_discriminator), device=self.device)
         log["Metrics/AMP/style_reward_weight"] = torch.tensor(self.amp_style_reward_weight, device=self.device)
+        log["Metrics/AMP/valid_fraction"] = amp_valid.float().mean()
         log["Metrics/AMP/policy_expert_probability"] = torch.tensor(
             self._latest_policy_probability, device=self.device
         )
@@ -294,25 +308,3 @@ class AMPPPO(PPO):
         if self.rnd:
             self.rnd.eval()
         self.discriminator.eval()
-
-    def save(self) -> dict:
-        saved_dict = super().save()
-        saved_dict.update(
-            {
-                "amp_discriminator_state_dict": self.discriminator.state_dict(),
-                "amp_discriminator_optimizer_state_dict": self.discriminator_optimizer.state_dict(),
-                "amp_update_counter": self.amp_update_counter,
-            }
-        )
-        return saved_dict
-
-    def load(self, loaded_dict: dict, load_cfg: dict | None, strict: bool) -> bool:
-        load_iteration = super().load(loaded_dict, load_cfg, strict)
-        if "amp_discriminator_state_dict" in loaded_dict:
-            self.discriminator.load_state_dict(loaded_dict["amp_discriminator_state_dict"], strict=strict)
-            self.discriminator_optimizer.load_state_dict(loaded_dict["amp_discriminator_optimizer_state_dict"])
-            self.amp_update_counter = int(loaded_dict.get("amp_update_counter", 0))
-            print(f"[INFO] Restored AMP discriminator at update {self.amp_update_counter}")
-        else:
-            print("[INFO] PPO checkpoint has no AMP state; initializing a new discriminator")
-        return load_iteration

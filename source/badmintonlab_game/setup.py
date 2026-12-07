@@ -19,6 +19,9 @@ setup(
     description=METADATA["description"],
     keywords=METADATA["keywords"],
     packages=find_packages(exclude=["tests", "tests.*"]),
+    package_data={
+        "badmintonlab_game": ["tasks/manager_based/badmintonlab_game/data/t1/*.npz"],
+    },
     python_requires=">=3.10",
     install_requires=["gymnasium", "packaging", "rsl-rl-lib>=3.0.1", "tensordict"],
     extras_require={
