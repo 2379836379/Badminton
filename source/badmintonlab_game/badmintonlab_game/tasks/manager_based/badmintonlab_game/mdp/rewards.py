@@ -107,6 +107,68 @@ def agent_root_orientation_violation_cost(
     return 1.0 - torch.exp(-excess * rad_sigma)
 
 
+def agent_balance_cost(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg,
+    target_height: float = 0.65,
+    height_scale: float = 0.15,
+    tilt_weight: float = 1.0,
+    max_cost: float = 2.0,
+) -> torch.Tensor:
+    """Continuous cost for low root height and deviation from upright.
+
+    Unlike the severe-pose guards above, this term supplies a smooth learning
+    signal before the robot reaches the fall thresholds.
+    """
+    robot: Articulation = env.scene[asset_cfg.name]
+    root_height = robot.data.root_pos_w[:, 2] - env.scene.env_origins[:, 2]
+    height_error = torch.relu(target_height - root_height) / max(height_scale, 1e-6)
+    tilt_error = torch.sum(torch.square(robot.data.projected_gravity_b[:, :2]), dim=-1)
+    return torch.clamp(torch.square(height_error) + tilt_weight * tilt_error, max=max_cost)
+
+
+def agent_base_roll_pitch_angular_velocity_cost(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg,
+    max_cost: float = 25.0,
+) -> torch.Tensor:
+    """Penalize roll/pitch rotation that usually precedes a fall."""
+    robot: Articulation = env.scene[asset_cfg.name]
+    cost = torch.sum(torch.square(robot.data.root_ang_vel_b[:, :2]), dim=-1)
+    return torch.clamp(cost, max=max_cost)
+
+
+def agent_base_vertical_velocity_cost(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg,
+    max_cost: float = 9.0,
+) -> torch.Tensor:
+    """Penalize rapid root ascent/descent, especially the onset of collapse."""
+    robot: Articulation = env.scene[asset_cfg.name]
+    cost = torch.square(robot.data.root_lin_vel_w[:, 2])
+    return torch.clamp(cost, max=max_cost)
+
+
+def agent_fall_event_cost(env: ManagerBasedRLEnv, side: int) -> torch.Tensor:
+    """One-shot cost emitted when a player enters the fallen state."""
+    return env.fall_event[:, side].float() * _event_scale(env)
+
+
+def agent_recovery_event_reward(env: ManagerBasedRLEnv, side: int) -> torch.Tensor:
+    """One-shot reward emitted after a fallen player becomes stably upright."""
+    return env.recovery_event[:, side].float() * _event_scale(env)
+
+
+def agent_effective_hit_reward(env: ManagerBasedRLEnv, side: int, hit_cap: int = 0) -> torch.Tensor:
+    """Reward a valid alternating racket contact exactly once."""
+    return env.just_hit[:, side].float() * _hit_budget_mask(env, side, hit_cap) * _event_scale(env)
+
+
+def agent_successful_cross_reward(env: ManagerBasedRLEnv, side: int, hit_cap: int = 0) -> torch.Tensor:
+    """Reward the hitter when its shuttlecock actually crosses the net."""
+    return env.successful_cross_event[:, side].float() * _hit_budget_mask(env, side, hit_cap) * _event_scale(env)
+
+
 def agent_action_rate_l2(env: ManagerBasedRLEnv, action_name: str) -> torch.Tensor:
     """Action-rate penalty for one action term instead of the full joint action."""
     action_term = env.action_manager.get_term(action_name)

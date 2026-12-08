@@ -148,7 +148,7 @@ class DualEventsCfg:
         mode="reset",
         params={
             "asset_cfg": SceneEntityCfg("robot_0", joint_names=[".*"]),
-            "position_range": (0.95, 1.05),
+            "position_range": (0.98, 1.02),
             "velocity_range": (0.0, 0.0),
         },
     )
@@ -157,7 +157,7 @@ class DualEventsCfg:
         mode="reset",
         params={
             "asset_cfg": SceneEntityCfg("robot_1", joint_names=[".*"]),
-            "position_range": (0.95, 1.05),
+            "position_range": (0.98, 1.02),
             "velocity_range": (0.0, 0.0),
         },
     )
@@ -191,6 +191,29 @@ class Player0RewardsCfg:
             "rad_sigma": 10.0,
         },
     )
+    balance = RewTerm(
+        func=mdp.agent_balance_cost,
+        weight=-1.0,
+        params={
+            "asset_cfg": SceneEntityCfg("robot_0"),
+            "target_height": 0.65,
+            "height_scale": 0.15,
+            "tilt_weight": 1.0,
+            "max_cost": 2.0,
+        },
+    )
+    fall = RewTerm(func=mdp.agent_fall_event_cost, weight=-1.0, params={"side": 0})
+    recovery = RewTerm(func=mdp.agent_recovery_event_reward, weight=0.0, params={"side": 0})
+    base_roll_pitch_rate = RewTerm(
+        func=mdp.agent_base_roll_pitch_angular_velocity_cost,
+        weight=-0.05,
+        params={"asset_cfg": SceneEntityCfg("robot_0"), "max_cost": 25.0},
+    )
+    base_vertical_velocity = RewTerm(
+        func=mdp.agent_base_vertical_velocity_cost,
+        weight=-0.1,
+        params={"asset_cfg": SceneEntityCfg("robot_0"), "max_cost": 9.0},
+    )
     racket_ground = RewTerm(
         func=mdp.racket_ground_support_penalty,
         weight=-2.0,
@@ -202,7 +225,7 @@ class Player0RewardsCfg:
         },
     )
     joint_limit = RewTerm(
-        func=mdp.joint_pos_limits, weight=-2.0, params={"asset_cfg": SceneEntityCfg("robot_0", joint_names=[".*"])}
+        func=mdp.joint_pos_limits, weight=-3.0, params={"asset_cfg": SceneEntityCfg("robot_0", joint_names=[".*"])}
     )
     action_rate = RewTerm(func=mdp.agent_action_rate_l2, weight=-0.1, params={"action_name": "player_0"})
     foot_slip = RewTerm(
@@ -232,6 +255,8 @@ class Player0RewardsCfg:
             "direction_sigma": 0.15,
         },
     )
+    effective_hit = RewTerm(func=mdp.agent_effective_hit_reward, weight=1.0, params={"side": 0})
+    successful_cross = RewTerm(func=mdp.agent_successful_cross_reward, weight=2.0, params={"side": 0})
     rally_result = RewTerm(func=mdp.agent_rally_result_reward, weight=10.0, params={"side": 0})
 
 
@@ -255,6 +280,29 @@ class Player1RewardsCfg:
             "rad_sigma": 10.0,
         },
     )
+    balance = RewTerm(
+        func=mdp.agent_balance_cost,
+        weight=-1.0,
+        params={
+            "asset_cfg": SceneEntityCfg("robot_1"),
+            "target_height": 0.65,
+            "height_scale": 0.15,
+            "tilt_weight": 1.0,
+            "max_cost": 2.0,
+        },
+    )
+    fall = RewTerm(func=mdp.agent_fall_event_cost, weight=-1.0, params={"side": 1})
+    recovery = RewTerm(func=mdp.agent_recovery_event_reward, weight=0.0, params={"side": 1})
+    base_roll_pitch_rate = RewTerm(
+        func=mdp.agent_base_roll_pitch_angular_velocity_cost,
+        weight=-0.05,
+        params={"asset_cfg": SceneEntityCfg("robot_1"), "max_cost": 25.0},
+    )
+    base_vertical_velocity = RewTerm(
+        func=mdp.agent_base_vertical_velocity_cost,
+        weight=-0.1,
+        params={"asset_cfg": SceneEntityCfg("robot_1"), "max_cost": 9.0},
+    )
     racket_ground = RewTerm(
         func=mdp.racket_ground_support_penalty,
         weight=-2.0,
@@ -266,7 +314,7 @@ class Player1RewardsCfg:
         },
     )
     joint_limit = RewTerm(
-        func=mdp.joint_pos_limits, weight=-2.0, params={"asset_cfg": SceneEntityCfg("robot_1", joint_names=[".*"])}
+        func=mdp.joint_pos_limits, weight=-3.0, params={"asset_cfg": SceneEntityCfg("robot_1", joint_names=[".*"])}
     )
     action_rate = RewTerm(func=mdp.agent_action_rate_l2, weight=-0.1, params={"action_name": "player_1"})
     foot_slip = RewTerm(
@@ -296,6 +344,8 @@ class Player1RewardsCfg:
             "direction_sigma": 0.15,
         },
     )
+    effective_hit = RewTerm(func=mdp.agent_effective_hit_reward, weight=1.0, params={"side": 1})
+    successful_cross = RewTerm(func=mdp.agent_successful_cross_reward, weight=2.0, params={"side": 1})
     rally_result = RewTerm(func=mdp.agent_rally_result_reward, weight=10.0, params={"side": 1})
 
 
@@ -320,6 +370,15 @@ class DualAgentBadmintonEnvCfg(ManagerBasedRLEnvCfg):
     shuttle_landing_detection_height = 0.03
     hit_contact_threshold = 1.0
     return_history_window = 8
+
+    # Fall/recovery hysteresis.  These states affect reward only: a fall never
+    # resolves the rally or terminates the episode.
+    fall_height = 0.52
+    fall_tilt_deg = 60.0
+    fall_persistence_steps = 5
+    recovery_height = 0.65
+    recovery_tilt_deg = 20.0
+    recovery_persistence_steps = 10
 
     process_reward_cap: int = 4
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 import torch
@@ -9,7 +10,7 @@ from isaaclab.managers import RewardManager
 from isaaclab.sensors import ContactSensor
 from isaaclab.utils.math import quat_apply_inverse
 
-from badmintonlab_game.assets.court import is_net_fault, is_out_of_bounds
+from badmintonlab_game.assets.court import crossed_net, is_net_fault, is_out_of_bounds
 
 from .amp_motion import AMP_TRANSITION_STEPS, T1_DOF_NAMES, build_amp_state, get_amp_state_dim
 
@@ -53,8 +54,26 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self.return_opportunity_slot = torch.full((n, 2), -1, dtype=torch.long, device=self.device)
         self.return_opportunity_pending = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
         self.return_hit_pending = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
+        self.successful_cross_event = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
 
         self.agent_state = torch.full((n, 2), self.READY, dtype=torch.long, device=self.device)
+
+        # Falling is a recoverable player state, not a rally termination.  The
+        # persistence counters debounce short pose excursions so event rewards
+        # are emitted exactly once per genuine fall/recovery transition.
+        self.fallen = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
+        self.fall_event = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
+        self.recovery_event = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
+        self._fall_candidate_steps = torch.zeros((n, 2), dtype=torch.long, device=self.device)
+        self._recovery_candidate_steps = torch.zeros((n, 2), dtype=torch.long, device=self.device)
+        self._fall_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
+        self._recovery_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
+        self._fall_height = float(cfg.fall_height)
+        self._fall_tilt = math.radians(float(cfg.fall_tilt_deg))
+        self._fall_persistence_steps = max(int(cfg.fall_persistence_steps), 1)
+        self._recovery_height = float(cfg.recovery_height)
+        self._recovery_tilt = math.radians(float(cfg.recovery_tilt_deg))
+        self._recovery_persistence_steps = max(int(cfg.recovery_persistence_steps), 1)
 
         self._shuttle: RigidObject = self.scene["shuttle"]
         self._robots: tuple[Articulation, Articulation] = (self.scene["robot_0"], self.scene["robot_1"])
@@ -115,6 +134,7 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self._update_rally_result()
         self._update_approach_state()
         self._update_return_history()
+        self._update_fall_state()
         self._update_amp_history()
         # Clone before reset mutates the backing history for completed courts.
         self.extras["amp_transition"] = self._amp_state_history.flatten(2).clone()
@@ -284,15 +304,24 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
 
     def _update_return_history(self) -> None:
         """Record whether each receive opportunity produces a successful return."""
+        self.successful_cross_event.zero_()
         local = self.curr_shuttle_pos_w - self.scene.env_origins
         previous_local = self.prev_shuttle_pos_w - self.scene.env_origins
+        crossed_net_plane = crossed_net(previous_local, local, self.cfg.court)
         for side in range(2):
             self.return_hit_pending[self.just_hit[:, side], side] = True
             if side == 0:
                 crossed = (previous_local[:, 0] <= 0.0) & (local[:, 0] > 0.0)
             else:
                 crossed = (previous_local[:, 0] >= 0.0) & (local[:, 0] < 0.0)
-            successful_cross = crossed & (~self.net_fault) & (self.last_hitter == side)
+            successful_cross = (
+                crossed
+                & crossed_net_plane
+                & (~self.net_fault)
+                & (~self.out_fault)
+                & (self.last_hitter == side)
+            )
+            self.successful_cross_event[:, side] = successful_cross
             success = successful_cross & self.return_opportunity_pending[:, side] & self.return_hit_pending[:, side]
             success_ids = success.nonzero(as_tuple=False).squeeze(-1)
             if len(success_ids):
@@ -309,6 +338,46 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
                 self.return_hit_pending[resolved_ids, side] = False
                 self.return_opportunity_slot[resolved_ids, side] = -1
 
+    def _update_fall_state(self) -> None:
+        """Debounce fall/recovery transitions without resolving the rally."""
+        self.fall_event.zero_()
+        self.recovery_event.zero_()
+
+        for side, robot in enumerate(self._robots):
+            root_height = robot.data.root_pos_w[:, 2] - self.scene.env_origins[:, 2]
+            upright_cos = torch.clamp(-robot.data.projected_gravity_b[:, 2], -1.0, 1.0)
+            tilt = torch.acos(upright_cos)
+            unstable = (root_height < self._fall_height) | (tilt > self._fall_tilt)
+            stable = (root_height > self._recovery_height) & (tilt < self._recovery_tilt)
+
+            fall_candidate = (~self.fallen[:, side]) & unstable
+            self._fall_candidate_steps[:, side] = torch.where(
+                fall_candidate,
+                self._fall_candidate_steps[:, side] + 1,
+                torch.zeros_like(self._fall_candidate_steps[:, side]),
+            )
+            newly_fallen = (~self.fallen[:, side]) & (
+                self._fall_candidate_steps[:, side] >= self._fall_persistence_steps
+            )
+            self.fall_event[newly_fallen, side] = True
+            self.fallen[newly_fallen, side] = True
+            self._fall_count[newly_fallen, side] += 1
+            self._fall_candidate_steps[newly_fallen, side] = 0
+
+            recovery_candidate = self.fallen[:, side] & stable
+            self._recovery_candidate_steps[:, side] = torch.where(
+                recovery_candidate,
+                self._recovery_candidate_steps[:, side] + 1,
+                torch.zeros_like(self._recovery_candidate_steps[:, side]),
+            )
+            newly_recovered = self.fallen[:, side] & (
+                self._recovery_candidate_steps[:, side] >= self._recovery_persistence_steps
+            )
+            self.recovery_event[newly_recovered, side] = True
+            self.fallen[newly_recovered, side] = False
+            self._recovery_count[newly_recovered, side] += 1
+            self._recovery_candidate_steps[newly_recovered, side] = 0
+
     def _reset_idx(self, env_ids: Sequence[int]):
         """Log episode statistics and reset all per-environment event state."""
         player_0_hits = self.hit_count[env_ids, 0].float().mean()
@@ -316,6 +385,10 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         player_0_opening_rate = (self.initial_hitter[env_ids] == 0).float().mean()
         player_0_return_rate = self.return_history[env_ids, 0].float().mean()
         player_1_return_rate = self.return_history[env_ids, 1].float().mean()
+        player_0_falls = self._fall_count[env_ids, 0].float().mean()
+        player_1_falls = self._fall_count[env_ids, 1].float().mean()
+        player_0_recoveries = self._recovery_count[env_ids, 0].float().mean()
+        player_1_recoveries = self._recovery_count[env_ids, 1].float().mean()
         super()._reset_idx(env_ids)
         for key in list(self.extras["log"]):
             if key.startswith("Episode_Reward/"):
@@ -327,6 +400,10 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self.extras["log"]["Metrics/Rally/player_0_opening_rate"] = player_0_opening_rate
         self.extras["log"]["Metrics/Rally/player_0_return_rate"] = player_0_return_rate
         self.extras["log"]["Metrics/Rally/player_1_return_rate"] = player_1_return_rate
+        self.extras["log"]["Metrics/Balance/player_0_mean_falls"] = player_0_falls
+        self.extras["log"]["Metrics/Balance/player_1_mean_falls"] = player_1_falls
+        self.extras["log"]["Metrics/Balance/player_0_mean_recoveries"] = player_0_recoveries
+        self.extras["log"]["Metrics/Balance/player_1_mean_recoveries"] = player_1_recoveries
         opening_hitter = self.initial_hitter[env_ids]
         self.just_hit[env_ids] = False
         self.next_hitter[env_ids] = opening_hitter
@@ -347,12 +424,20 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self.return_opportunity_slot[env_ids] = -1
         self.return_opportunity_pending[env_ids] = False
         self.return_hit_pending[env_ids] = False
+        self.successful_cross_event[env_ids] = False
         opening_slots = self.return_history_next[env_ids, opening_hitter]
         self.return_history[env_ids, opening_hitter, opening_slots] = False
         self.return_history_next[env_ids, opening_hitter] = (opening_slots + 1) % self.return_history_window
         self.return_opportunity_slot[env_ids, opening_hitter] = opening_slots
         self.return_opportunity_pending[env_ids, opening_hitter] = True
         self.agent_state[env_ids] = self.READY
+        self.fallen[env_ids] = False
+        self.fall_event[env_ids] = False
+        self.recovery_event[env_ids] = False
+        self._fall_candidate_steps[env_ids] = 0
+        self._recovery_candidate_steps[env_ids] = 0
+        self._fall_count[env_ids] = 0
+        self._recovery_count[env_ids] = 0
         new_pos = self._shuttle.data.root_pos_w[env_ids]
         self.prev_shuttle_pos_w[env_ids] = new_pos
         self.curr_shuttle_pos_w[env_ids] = new_pos

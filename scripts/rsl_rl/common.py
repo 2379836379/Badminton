@@ -1,8 +1,10 @@
 """RSL-RL API adapters shared by training and playback."""
 
+import math
 from importlib.metadata import version
 from inspect import signature
 
+import torch
 from packaging.version import Version
 
 
@@ -24,3 +26,19 @@ def load_weights(runner, checkpoint):
         runner.load(checkpoint, load_cfg={"actor": True, "critic": True, "optimizer": False, "iteration": False})
     else:
         runner.load(checkpoint, load_optimizer=False)
+
+
+def reset_action_noise(runner, noise_std: float) -> None:
+    """Reset checkpointed exploration noise and its optimizer momentum."""
+    if noise_std <= 0.0:
+        raise ValueError(f"Action noise standard deviation must be positive, got {noise_std}.")
+    policy = runner.alg.policy
+    if getattr(policy, "state_dependent_std", False):
+        raise ValueError("Balance-rescue noise reset does not support state-dependent standard deviation.")
+    noise_param = policy.log_std if policy.noise_std_type == "log" else policy.std
+    value = math.log(noise_std) if policy.noise_std_type == "log" else noise_std
+    with torch.no_grad():
+        noise_param.fill_(value)
+    # Adam moments from the old checkpoint would otherwise immediately pull
+    # the reset value back toward its previous exploration level.
+    runner.alg.optimizer.state.pop(noise_param, None)

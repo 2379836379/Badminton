@@ -22,7 +22,7 @@ class AmpPpoAlgorithmCfg(RslRlPpoAlgorithmCfg):
     amp_reward_dt: float = 0.02
     amp_hidden_dims: list[int] = [256, 128]
     amp_learning_rate: float = 3.0e-5
-    amp_style_reward_weight: float = 0.05
+    amp_style_reward_weight: float = 0.01
     amp_reward_clip: float = 1.0
     amp_policy_samples_per_step: int = 256
     amp_batch_size: int = 512
@@ -41,8 +41,11 @@ class PPORunnerCfg(RslRlOnPolicyRunnerCfg):
     max_iterations = 50000
     save_interval = 500
     experiment_name = "badmintonlab_game"
+    # On checkpoint resume, override the learned exploration noise for the
+    # temporary balance-rescue phase.  Set to None when normal training resumes.
+    resume_noise_std: float | None = 0.2
     policy = RslRlPpoActorCriticCfg(
-        init_noise_std=1.0,
+        init_noise_std=0.3,
         noise_std_type="log",
         actor_obs_normalization=True,
         critic_obs_normalization=True,

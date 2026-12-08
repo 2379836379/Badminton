@@ -46,7 +46,7 @@ import badmintonlab_game.tasks  # noqa: F401
 from badmintonlab_game.tasks.manager_based.badmintonlab_game.agents.amp_runner import AMPOnPolicyRunner
 from badmintonlab_game.tasks.manager_based.badmintonlab_game.shared_policy_wrapper import SharedPolicyVecEnvWrapper
 
-from common import prepare_agent_cfg
+from common import prepare_agent_cfg, reset_action_noise
 
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
@@ -104,6 +104,9 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlOnPolicyRunnerCfg):
         if resume_path:
             print(f"[INFO] Resuming from: {resume_path}")
             runner.load(resume_path)
+            if agent_cfg.resume_noise_std is not None:
+                reset_action_noise(runner, float(agent_cfg.resume_noise_std))
+                print(f"[INFO] Reset resumed action noise std to: {agent_cfg.resume_noise_std:.3f}")
         dump_yaml(os.path.join(log_dir, "params", "env.yaml"), env_cfg)
         dump_yaml(os.path.join(log_dir, "params", "agent.yaml"), agent_cfg)
         runner.learn(num_learning_iterations=agent_cfg.max_iterations, init_at_random_ep_len=True)
