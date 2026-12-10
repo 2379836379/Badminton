@@ -32,7 +32,7 @@ def predict_intercept_from_state(
     count = position_w.shape[0]
     best_point_w = torch.zeros_like(position_w)
     best_time = torch.zeros(count, device=position_w.device, dtype=position_w.dtype)
-    best_distance = torch.full_like(best_time, torch.inf)
+    best_required_speed = torch.full_like(best_time, torch.inf)
     valid_any = torch.zeros(count, device=position_w.device, dtype=torch.bool)
 
     dt = max(float(prediction_dt), 1.0e-4)
@@ -58,11 +58,13 @@ def predict_intercept_from_state(
             & (local[:, 2] >= min_height)
             & (local[:, 2] <= max_height)
         )
+        time_to_intercept = step * dt
         distance = torch.linalg.norm(position_w - sweet_pos_w, dim=-1)
-        better = candidate & (distance < best_distance)
-        best_distance = torch.where(better, distance, best_distance)
+        required_speed = distance / max(time_to_intercept, 1.0e-6)
+        better = candidate & (required_speed < best_required_speed)
+        best_required_speed = torch.where(better, required_speed, best_required_speed)
         best_point_w = torch.where(better.unsqueeze(-1), position_w, best_point_w)
-        best_time = torch.where(better, torch.full_like(best_time, step * dt), best_time)
+        best_time = torch.where(better, torch.full_like(best_time, time_to_intercept), best_time)
         valid_any |= candidate
 
     return best_point_w, best_time, valid_any
@@ -84,8 +86,8 @@ def predict_intercept_state(
     """Predict a reachable shuttle point using the match flight model.
 
     Candidate points must be inside the receiver's singles half and within the
-    configured hitting-height interval.  The selected point is the candidate
-    closest to the racket sweet spot at the time of prediction.
+    configured hitting-height interval.  The selected point minimizes the
+    required average racket speed ``distance / time_to_intercept``.
 
     Returns:
         World-frame intercept point, time-to-intercept in seconds, and a valid
