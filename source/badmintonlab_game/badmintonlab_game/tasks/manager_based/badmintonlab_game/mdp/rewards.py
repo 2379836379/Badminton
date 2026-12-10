@@ -210,6 +210,21 @@ def agent_interval_approach_cost(
     return valid.float() * (1.0 - proximity) * _hit_budget_mask(env, side, hit_cap) * _event_scale(env)
 
 
+def agent_intercept_progress_reward(
+    env: ManagerBasedRLEnv,
+    side: int,
+    max_progress: float = 0.05,
+) -> torch.Tensor:
+    """Reward racket motion toward the current predicted intercept point.
+
+    The environment computes progress using the previous and current racket
+    positions against the same newly predicted target.  Shuttle motion alone
+    therefore cannot produce this reward.
+    """
+    scale = max(float(max_progress), 1.0e-6)
+    return torch.clamp(env.intercept_progress[:, side] / scale, min=-1.0, max=1.0)
+
+
 def agent_outgoing_shot_quality_cost(
     env: ManagerBasedRLEnv,
     shuttle_cfg: SceneEntityCfg,

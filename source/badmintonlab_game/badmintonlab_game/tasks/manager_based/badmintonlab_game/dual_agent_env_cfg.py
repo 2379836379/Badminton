@@ -63,6 +63,14 @@ class DualObservationsCfg:
         joint_pos = ObsTerm(func=mdp.joint_pos_rel, params={"asset_cfg": SceneEntityCfg("robot_0")})
         joint_vel = ObsTerm(func=mdp.joint_vel_rel, params={"asset_cfg": SceneEntityCfg("robot_0")})
         last_action = ObsTerm(func=mdp.last_action, params={"action_name": "player_0"})
+        predicted_intercept = ObsTerm(
+            func=mdp.predicted_intercept_observation,
+            params={
+                "asset_cfg": SceneEntityCfg("robot_0", body_names=["racket_sweet_spot"]),
+                "shuttle_cfg": SceneEntityCfg("shuttle"),
+                "side": 0,
+            },
+        )
 
         def __post_init__(self):
             self.enable_corruption = False
@@ -100,6 +108,14 @@ class DualObservationsCfg:
         joint_pos = ObsTerm(func=mdp.joint_pos_rel, params={"asset_cfg": SceneEntityCfg("robot_1")})
         joint_vel = ObsTerm(func=mdp.joint_vel_rel, params={"asset_cfg": SceneEntityCfg("robot_1")})
         last_action = ObsTerm(func=mdp.last_action, params={"action_name": "player_1"})
+        predicted_intercept = ObsTerm(
+            func=mdp.predicted_intercept_observation,
+            params={
+                "asset_cfg": SceneEntityCfg("robot_1", body_names=["racket_sweet_spot"]),
+                "shuttle_cfg": SceneEntityCfg("shuttle"),
+                "side": 1,
+            },
+        )
 
         def __post_init__(self):
             self.enable_corruption = False
@@ -244,6 +260,11 @@ class Player0RewardsCfg:
             "distance_sigma": 0.45,
         },
     )
+    intercept_progress = RewTerm(
+        func=mdp.agent_intercept_progress_reward,
+        weight=0.5,
+        params={"side": 0, "max_progress": 0.05},
+    )
     outgoing_quality = RewTerm(
         func=mdp.agent_outgoing_shot_quality_cost,
         weight=-0.25,
@@ -334,6 +355,11 @@ class Player1RewardsCfg:
             "distance_sigma": 0.45,
         },
     )
+    intercept_progress = RewTerm(
+        func=mdp.agent_intercept_progress_reward,
+        weight=0.5,
+        params={"side": 1, "max_progress": 0.05},
+    )
     outgoing_quality = RewTerm(
         func=mdp.agent_outgoing_shot_quality_cost,
         weight=-0.25,
@@ -374,6 +400,10 @@ class DualAgentBadmintonEnvCfg(ManagerBasedRLEnvCfg):
     shuttle_landing_detection_height = 0.03
     hit_contact_threshold = 1.0
     return_history_window = 8
+    intercept_horizon = 0.6
+    intercept_prediction_dt = 0.02
+    intercept_min_height = 0.5
+    intercept_max_height = 2.0
 
     # Fall/recovery hysteresis.  These states affect reward only: a fall never
     # resolves the rally or terminates the episode.

@@ -13,6 +13,7 @@ from isaaclab.utils.math import quat_apply_inverse
 from badmintonlab_game.assets.court import crossed_net, is_net_fault, is_out_of_bounds
 
 from .amp_motion import AMP_TRANSITION_STEPS, T1_DOF_NAMES, build_amp_state, get_amp_state_dim
+from .mdp.intercept import predict_intercept_from_state
 
 
 class DualAgentBadmintonEnv(ManagerBasedRLEnv):
@@ -47,6 +48,11 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self.approach_event_distance = torch.zeros((n, 2), device=self.device)
         self.approach_reward_event = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
         self.approach_reward_pending = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
+        self.intercept_point_w = torch.zeros((n, 2, 3), device=self.device)
+        self.intercept_time = torch.zeros((n, 2), device=self.device)
+        self.intercept_valid = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
+        self.intercept_progress = torch.zeros((n, 2), device=self.device)
+        self._previous_sweet_pos_w = torch.zeros((n, 2, 3), device=self.device)
 
         self.return_history_window = max(int(cfg.return_history_window), 1)
         self.return_history = torch.zeros((n, 2, self.return_history_window), dtype=torch.bool, device=self.device)
@@ -126,6 +132,7 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
                     f"({self.cfg.decimation}): the hit detector reduces the whole history "
                     "window, which must cover exactly one control step's substeps."
                 )
+        self._reset_intercept_state(torch.arange(n, device=self.device))
 
     def step(self, action: torch.Tensor):
         """Advance physics, update event state, compute rewards, and handle resets."""
@@ -150,6 +157,7 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self._update_rally_result()
         self._update_approach_state()
         self._update_return_history()
+        self._update_intercept_state()
         self._update_fall_state()
         self._update_stable_hit_state()
         self._update_amp_history()
@@ -325,6 +333,58 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
             self.approach_reward_event[completed, side] = True
             self.approach_reward_pending[completed, side] = False
             self.approach_min_distance[completed, side] = torch.inf
+
+    def _predict_intercept(self, side: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        robot = self._robots[side]
+        sweet_pos_w = robot.data.body_pos_w[:, self._sweet_spot_ids[side]]
+        return predict_intercept_from_state(
+            self._shuttle.data.root_pos_w,
+            self._shuttle.data.root_lin_vel_w,
+            sweet_pos_w,
+            self.scene.env_origins,
+            self.cfg.court,
+            side,
+            self.cfg.intercept_horizon,
+            self.cfg.intercept_prediction_dt,
+            self.cfg.intercept_min_height,
+            self.cfg.intercept_max_height,
+            self.cfg.shuttle_mass,
+            self.cfg.shuttle_drag_k,
+            self.cfg.gravity_z,
+        )
+
+    def _update_intercept_state(self) -> None:
+        """Update predicted targets and racket-only approach progress."""
+        self.intercept_progress.zero_()
+        for side, robot in enumerate(self._robots):
+            point_w, time_s, valid = self._predict_intercept(side)
+            sweet_pos_w = robot.data.body_pos_w[:, self._sweet_spot_ids[side]]
+            previous_distance = torch.linalg.norm(point_w - self._previous_sweet_pos_w[:, side], dim=-1)
+            current_distance = torch.linalg.norm(point_w - sweet_pos_w, dim=-1)
+            receiving = self.return_opportunity_pending[:, side] & (
+                (self.next_hitter == side) | self.just_hit[:, side]
+            )
+            active = valid & receiving & (~self.rally_resolved)
+            self.intercept_progress[:, side] = torch.where(
+                active, previous_distance - current_distance, torch.zeros_like(current_distance)
+            )
+            self.intercept_point_w[:, side] = point_w
+            self.intercept_time[:, side] = time_s
+            self.intercept_valid[:, side] = valid
+            self._previous_sweet_pos_w[:, side] = sweet_pos_w
+
+    def _reset_intercept_state(self, env_ids: Sequence[int] | torch.Tensor) -> None:
+        """Seed racket positions and prediction state without emitting progress."""
+        if len(env_ids) == 0:
+            return
+        for side, robot in enumerate(self._robots):
+            point_w, time_s, valid = self._predict_intercept(side)
+            sweet_pos_w = robot.data.body_pos_w[:, self._sweet_spot_ids[side]]
+            self.intercept_point_w[env_ids, side] = point_w[env_ids]
+            self.intercept_time[env_ids, side] = time_s[env_ids]
+            self.intercept_valid[env_ids, side] = valid[env_ids]
+            self.intercept_progress[env_ids, side] = 0.0
+            self._previous_sweet_pos_w[env_ids, side] = sweet_pos_w[env_ids]
 
     def _update_return_history(self) -> None:
         """Record whether each receive opportunity produces a successful return."""
@@ -548,6 +608,7 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self.approach_reward_event[env_ids] = False
         self.approach_reward_pending[env_ids] = False
         self.approach_reward_pending[env_ids, opening_hitter] = True
+        self.intercept_progress[env_ids] = 0.0
         self.return_opportunity_slot[env_ids] = -1
         self.return_opportunity_pending[env_ids] = False
         self.return_hit_pending[env_ids] = False
@@ -583,3 +644,5 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self.curr_shuttle_pos_w[env_ids] = new_pos
         if hasattr(self, "_amp_state_history"):
             self._reset_amp_history(env_ids)
+        if hasattr(self, "intercept_point_w"):
+            self._reset_intercept_state(env_ids)
