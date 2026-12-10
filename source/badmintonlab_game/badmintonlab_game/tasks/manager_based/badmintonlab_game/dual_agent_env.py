@@ -55,6 +55,22 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self.return_opportunity_pending = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
         self.return_hit_pending = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
         self.successful_cross_event = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
+        self.return_opportunity_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
+        self.return_contact_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
+        self.successful_return_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
+        self.missed_receive_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
+        self.contact_failed_return_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
+        self.opponent_fault_ended_opportunity_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
+        self.net_fault_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
+        self.out_fault_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
+
+        self.stable_hit_event = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
+        self._stable_hit_pending = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
+        self._stable_hit_steps = torch.zeros((n, 2), dtype=torch.long, device=self.device)
+        self._stable_hit_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
+        self._stable_hit_window_steps = max(int(cfg.stable_hit_window_steps), 1)
+        self._stable_hit_min_height = float(cfg.stable_hit_min_height)
+        self._stable_hit_max_tilt = math.radians(float(cfg.stable_hit_max_tilt_deg))
 
         self.agent_state = torch.full((n, 2), self.READY, dtype=torch.long, device=self.device)
 
@@ -135,6 +151,7 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self._update_approach_state()
         self._update_return_history()
         self._update_fall_state()
+        self._update_stable_hit_state()
         self._update_amp_history()
         # Clone before reset mutates the backing history for completed courts.
         self.extras["amp_transition"] = self._amp_state_history.flatten(2).clone()
@@ -232,6 +249,7 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
                 self.return_opportunity_slot[ready_ids, side] = slots
                 self.return_opportunity_pending[ready_ids, side] = True
                 self.return_hit_pending[ready_ids, side] = False
+                self.return_opportunity_count[ready_ids, side] += 1
 
     def _update_rally_result(self):
         """Resolve a rally exclusively from shuttlecock events.
@@ -253,6 +271,12 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         landing_loser = (local[:, 0] >= 0.0).long()
         loser = torch.where(fault_with_hitter, self.last_hitter, landing_loser)
         self.rally_loser[self.rally_just_resolved] = loser[self.rally_just_resolved]
+
+        for side in range(2):
+            hitter_fault = self.rally_just_resolved & (self.last_hitter == side)
+            self.net_fault_count[hitter_fault & self.net_fault, side] += 1
+            self.out_fault_count[hitter_fault & self.out_fault, side] += 1
+
         self.rally_resolved |= self.rally_just_resolved
 
     def _update_approach_state(self) -> None:
@@ -309,7 +333,9 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         previous_local = self.prev_shuttle_pos_w - self.scene.env_origins
         crossed_net_plane = crossed_net(previous_local, local, self.cfg.court)
         for side in range(2):
-            self.return_hit_pending[self.just_hit[:, side], side] = True
+            received_contact = self.just_hit[:, side] & self.return_opportunity_pending[:, side]
+            self.return_contact_count[received_contact, side] += 1
+            self.return_hit_pending[received_contact, side] = True
             if side == 0:
                 crossed = (previous_local[:, 0] <= 0.0) & (local[:, 0] > 0.0)
             else:
@@ -325,6 +351,7 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
             success = successful_cross & self.return_opportunity_pending[:, side] & self.return_hit_pending[:, side]
             success_ids = success.nonzero(as_tuple=False).squeeze(-1)
             if len(success_ids):
+                self.successful_return_count[success_ids, side] += 1
                 slots = self.return_opportunity_slot[success_ids, side]
                 self.return_history[success_ids, side, slots] = True
                 self.return_opportunity_pending[success_ids, side] = False
@@ -334,6 +361,19 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
             resolved = self.rally_just_resolved & self.return_opportunity_pending[:, side]
             resolved_ids = resolved.nonzero(as_tuple=False).squeeze(-1)
             if len(resolved_ids):
+                ended_by_fault = self.net_fault[resolved_ids] | self.out_fault[resolved_ids]
+                opponent_fault = ended_by_fault & (self.last_hitter[resolved_ids] == 1 - side)
+                receiver_lost_landing = (
+                    (~ended_by_fault) & (self.rally_loser[resolved_ids] == side)
+                )
+                no_contact_miss = receiver_lost_landing & (~self.return_hit_pending[resolved_ids, side])
+                contacted_but_failed = (
+                    (self.rally_loser[resolved_ids] == side)
+                    & self.return_hit_pending[resolved_ids, side]
+                )
+                self.opponent_fault_ended_opportunity_count[resolved_ids[opponent_fault], side] += 1
+                self.missed_receive_count[resolved_ids[no_contact_miss], side] += 1
+                self.contact_failed_return_count[resolved_ids[contacted_but_failed], side] += 1
                 self.return_opportunity_pending[resolved_ids, side] = False
                 self.return_hit_pending[resolved_ids, side] = False
                 self.return_opportunity_slot[resolved_ids, side] = -1
@@ -378,6 +418,43 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
             self._recovery_count[newly_recovered, side] += 1
             self._recovery_candidate_steps[newly_recovered, side] = 0
 
+    def _update_stable_hit_state(self) -> None:
+        """Reward a legal hit only after the hitter stays upright for 0.3 seconds."""
+        self.stable_hit_event.zero_()
+
+        # First advance observation windows opened by earlier legal hits.  A
+        # confirmed fall cancels the pending event permanently for that hit.
+        active = self._stable_hit_pending & (~self.fallen)
+        self._stable_hit_pending &= ~self.fallen
+        self._stable_hit_steps = torch.where(
+            active,
+            self._stable_hit_steps + 1,
+            torch.zeros_like(self._stable_hit_steps),
+        )
+        completed = self._stable_hit_pending & (
+            self._stable_hit_steps >= self._stable_hit_window_steps
+        )
+
+        for side, robot in enumerate(self._robots):
+            root_height = robot.data.root_pos_w[:, 2] - self.scene.env_origins[:, 2]
+            upright_cos = torch.clamp(-robot.data.projected_gravity_b[:, 2], -1.0, 1.0)
+            tilt = torch.acos(upright_cos)
+            upright = (root_height > self._stable_hit_min_height) & (
+                tilt < self._stable_hit_max_tilt
+            )
+            success = completed[:, side] & upright & (~self.fallen[:, side])
+            self.stable_hit_event[success, side] = True
+            self._stable_hit_count[success, side] += 1
+
+        self._stable_hit_pending[completed] = False
+        self._stable_hit_steps[completed] = 0
+
+        # A new legal hit starts a fresh window after older windows have been
+        # evaluated.  Hits made while already fallen do not qualify.
+        new_pending = self.just_hit & (~self.fallen)
+        self._stable_hit_pending[new_pending] = True
+        self._stable_hit_steps[new_pending] = 0
+
     def _reset_idx(self, env_ids: Sequence[int]):
         """Log episode statistics and reset all per-environment event state."""
         player_0_hits = self.hit_count[env_ids, 0].float().mean()
@@ -389,6 +466,24 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         player_1_falls = self._fall_count[env_ids, 1].float().mean()
         player_0_recoveries = self._recovery_count[env_ids, 0].float().mean()
         player_1_recoveries = self._recovery_count[env_ids, 1].float().mean()
+        player_0_stable_hit_rate = self._stable_hit_count[env_ids, 0].sum().float() / self.hit_count[
+            env_ids, 0
+        ].sum().clamp(min=1).float()
+        player_1_stable_hit_rate = self._stable_hit_count[env_ids, 1].sum().float() / self.hit_count[
+            env_ids, 1
+        ].sum().clamp(min=1).float()
+        return_counts = torch.stack(
+            (
+                self.return_opportunity_count[env_ids].sum(dim=0),
+                self.return_contact_count[env_ids].sum(dim=0),
+                self.successful_return_count[env_ids].sum(dim=0),
+            ),
+            dim=0,
+        ).float()
+        cross_given_contact_rates = return_counts[2] / return_counts[1].clamp(min=1.0)
+        opponent_fault_ended = self.opponent_fault_ended_opportunity_count[env_ids].sum(dim=0).float()
+        playable_opportunities = (return_counts[0] - opponent_fault_ended).clamp(min=0.0)
+        contact_rates = return_counts[1] / playable_opportunities.clamp(min=1.0)
         super()._reset_idx(env_ids)
         for key in list(self.extras["log"]):
             if key.startswith("Episode_Reward/"):
@@ -400,10 +495,42 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self.extras["log"]["Metrics/Rally/player_0_opening_rate"] = player_0_opening_rate
         self.extras["log"]["Metrics/Rally/player_0_return_rate"] = player_0_return_rate
         self.extras["log"]["Metrics/Rally/player_1_return_rate"] = player_1_return_rate
+        for side in range(2):
+            player = f"player_{side}"
+            self.extras["log"][f"Metrics/Return/{player}_opportunities"] = (
+                self.return_opportunity_count[env_ids, side].float().mean()
+            )
+            self.extras["log"][f"Metrics/Return/{player}_contacts"] = (
+                self.return_contact_count[env_ids, side].float().mean()
+            )
+            self.extras["log"][f"Metrics/Return/{player}_successful_returns"] = (
+                self.successful_return_count[env_ids, side].float().mean()
+            )
+            self.extras["log"][f"Metrics/Return/{player}_missed_receives"] = (
+                self.missed_receive_count[env_ids, side].float().mean()
+            )
+            self.extras["log"][f"Metrics/Return/{player}_contact_failed_returns"] = (
+                self.contact_failed_return_count[env_ids, side].float().mean()
+            )
+            self.extras["log"][f"Metrics/Return/{player}_opponent_fault_ended_opportunities"] = (
+                self.opponent_fault_ended_opportunity_count[env_ids, side].float().mean()
+            )
+            self.extras["log"][f"Metrics/Return/{player}_contact_rate"] = contact_rates[side]
+            self.extras["log"][f"Metrics/Return/{player}_cross_given_contact_rate"] = (
+                cross_given_contact_rates[side]
+            )
+            self.extras["log"][f"Metrics/Return/{player}_net_faults"] = (
+                self.net_fault_count[env_ids, side].float().mean()
+            )
+            self.extras["log"][f"Metrics/Return/{player}_out_faults"] = (
+                self.out_fault_count[env_ids, side].float().mean()
+            )
         self.extras["log"]["Metrics/Balance/player_0_mean_falls"] = player_0_falls
         self.extras["log"]["Metrics/Balance/player_1_mean_falls"] = player_1_falls
         self.extras["log"]["Metrics/Balance/player_0_mean_recoveries"] = player_0_recoveries
         self.extras["log"]["Metrics/Balance/player_1_mean_recoveries"] = player_1_recoveries
+        self.extras["log"]["Metrics/Balance/player_0_stable_hit_rate"] = player_0_stable_hit_rate
+        self.extras["log"]["Metrics/Balance/player_1_stable_hit_rate"] = player_1_stable_hit_rate
         opening_hitter = self.initial_hitter[env_ids]
         self.just_hit[env_ids] = False
         self.next_hitter[env_ids] = opening_hitter
@@ -425,11 +552,24 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self.return_opportunity_pending[env_ids] = False
         self.return_hit_pending[env_ids] = False
         self.successful_cross_event[env_ids] = False
+        self.return_opportunity_count[env_ids] = 0
+        self.return_contact_count[env_ids] = 0
+        self.successful_return_count[env_ids] = 0
+        self.missed_receive_count[env_ids] = 0
+        self.contact_failed_return_count[env_ids] = 0
+        self.opponent_fault_ended_opportunity_count[env_ids] = 0
+        self.net_fault_count[env_ids] = 0
+        self.out_fault_count[env_ids] = 0
+        self.stable_hit_event[env_ids] = False
+        self._stable_hit_pending[env_ids] = False
+        self._stable_hit_steps[env_ids] = 0
+        self._stable_hit_count[env_ids] = 0
         opening_slots = self.return_history_next[env_ids, opening_hitter]
         self.return_history[env_ids, opening_hitter, opening_slots] = False
         self.return_history_next[env_ids, opening_hitter] = (opening_slots + 1) % self.return_history_window
         self.return_opportunity_slot[env_ids, opening_hitter] = opening_slots
         self.return_opportunity_pending[env_ids, opening_hitter] = True
+        self.return_opportunity_count[env_ids, opening_hitter] += 1
         self.agent_state[env_ids] = self.READY
         self.fallen[env_ids] = False
         self.fall_event[env_ids] = False

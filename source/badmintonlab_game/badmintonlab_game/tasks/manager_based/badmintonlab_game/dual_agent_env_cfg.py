@@ -202,8 +202,8 @@ class Player0RewardsCfg:
             "max_cost": 2.0,
         },
     )
-    fall = RewTerm(func=mdp.agent_fall_event_cost, weight=-1.0, params={"side": 0})
-    recovery = RewTerm(func=mdp.agent_recovery_event_reward, weight=0.0, params={"side": 0})
+    fall = RewTerm(func=mdp.agent_fall_event_cost, weight=-1.5, params={"side": 0})
+    recovery = RewTerm(func=mdp.agent_recovery_event_reward, weight=0.25, params={"side": 0})
     base_roll_pitch_rate = RewTerm(
         func=mdp.agent_base_roll_pitch_angular_velocity_cost,
         weight=-0.05,
@@ -257,6 +257,7 @@ class Player0RewardsCfg:
     )
     effective_hit = RewTerm(func=mdp.agent_effective_hit_reward, weight=1.0, params={"side": 0})
     successful_cross = RewTerm(func=mdp.agent_successful_cross_reward, weight=2.0, params={"side": 0})
+    stable_after_hit = RewTerm(func=mdp.agent_stable_after_hit_reward, weight=1.0, params={"side": 0})
     rally_result = RewTerm(func=mdp.agent_rally_result_reward, weight=10.0, params={"side": 0})
 
 
@@ -291,8 +292,8 @@ class Player1RewardsCfg:
             "max_cost": 2.0,
         },
     )
-    fall = RewTerm(func=mdp.agent_fall_event_cost, weight=-1.0, params={"side": 1})
-    recovery = RewTerm(func=mdp.agent_recovery_event_reward, weight=0.0, params={"side": 1})
+    fall = RewTerm(func=mdp.agent_fall_event_cost, weight=-1.5, params={"side": 1})
+    recovery = RewTerm(func=mdp.agent_recovery_event_reward, weight=0.25, params={"side": 1})
     base_roll_pitch_rate = RewTerm(
         func=mdp.agent_base_roll_pitch_angular_velocity_cost,
         weight=-0.05,
@@ -346,12 +347,15 @@ class Player1RewardsCfg:
     )
     effective_hit = RewTerm(func=mdp.agent_effective_hit_reward, weight=1.0, params={"side": 1})
     successful_cross = RewTerm(func=mdp.agent_successful_cross_reward, weight=2.0, params={"side": 1})
+    stable_after_hit = RewTerm(func=mdp.agent_stable_after_hit_reward, weight=1.0, params={"side": 1})
     rally_result = RewTerm(func=mdp.agent_rally_result_reward, weight=10.0, params={"side": 1})
 
 
 @configclass
 class DualTerminationsCfg:
-    time_out = DoneTerm(func=mdp.time_out, time_out=True)
+    # Match episodes end only on badminton events; the configured episode
+    # length remains metadata for the RL runner and must not reset a rally.
+    time_out = None
     rally_resolved = DoneTerm(func=mdp.rally_resolved)
 
 
@@ -379,6 +383,9 @@ class DualAgentBadmintonEnvCfg(ManagerBasedRLEnvCfg):
     recovery_height = 0.65
     recovery_tilt_deg = 20.0
     recovery_persistence_steps = 10
+    stable_hit_window_steps = 15
+    stable_hit_min_height = 0.60
+    stable_hit_max_tilt_deg = 30.0
 
     process_reward_cap: int = 4
 

@@ -169,6 +169,11 @@ def agent_successful_cross_reward(env: ManagerBasedRLEnv, side: int, hit_cap: in
     return env.successful_cross_event[:, side].float() * _hit_budget_mask(env, side, hit_cap) * _event_scale(env)
 
 
+def agent_stable_after_hit_reward(env: ManagerBasedRLEnv, side: int) -> torch.Tensor:
+    """Reward a legal hitter after it remains upright through the stability window."""
+    return env.stable_hit_event[:, side].float() * _event_scale(env)
+
+
 def agent_action_rate_l2(env: ManagerBasedRLEnv, action_name: str) -> torch.Tensor:
     """Action-rate penalty for one action term instead of the full joint action."""
     action_term = env.action_manager.get_term(action_name)
