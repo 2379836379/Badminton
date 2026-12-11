@@ -243,7 +243,7 @@ class Player0RewardsCfg:
     joint_limit = RewTerm(
         func=mdp.joint_pos_limits, weight=-3.0, params={"asset_cfg": SceneEntityCfg("robot_0", joint_names=[".*"])}
     )
-    action_rate = RewTerm(func=mdp.agent_action_rate_l2, weight=-0.1, params={"action_name": "player_0"})
+    action_rate = RewTerm(func=mdp.agent_action_rate_l2, weight=-0.05, params={"action_name": "player_0"})
     foot_slip = RewTerm(
         func=mdp.foot_slip_penalty,
         weight=-0.05,
@@ -265,6 +265,11 @@ class Player0RewardsCfg:
         weight=0.5,
         params={"side": 0, "max_progress": 0.05},
     )
+    base_intercept_progress = RewTerm(
+        func=mdp.agent_base_intercept_progress_reward,
+        weight=1.0,
+        params={"side": 0, "max_progress": 0.05},
+    )
     outgoing_quality = RewTerm(
         func=mdp.agent_outgoing_shot_quality_cost,
         weight=-0.25,
@@ -276,7 +281,8 @@ class Player0RewardsCfg:
             "direction_sigma": 0.15,
         },
     )
-    effective_hit = RewTerm(func=mdp.agent_effective_hit_reward, weight=1.0, params={"side": 0})
+    effective_hit = RewTerm(func=mdp.agent_effective_hit_reward, weight=2.0, params={"side": 0})
+    missed_receive = RewTerm(func=mdp.agent_missed_receive_cost, weight=-1.0, params={"side": 0})
     successful_cross = RewTerm(func=mdp.agent_successful_cross_reward, weight=2.0, params={"side": 0})
     stable_after_hit = RewTerm(func=mdp.agent_stable_after_hit_reward, weight=1.0, params={"side": 0})
     rally_result = RewTerm(func=mdp.agent_rally_result_reward, weight=10.0, params={"side": 0})
@@ -338,7 +344,7 @@ class Player1RewardsCfg:
     joint_limit = RewTerm(
         func=mdp.joint_pos_limits, weight=-3.0, params={"asset_cfg": SceneEntityCfg("robot_1", joint_names=[".*"])}
     )
-    action_rate = RewTerm(func=mdp.agent_action_rate_l2, weight=-0.1, params={"action_name": "player_1"})
+    action_rate = RewTerm(func=mdp.agent_action_rate_l2, weight=-0.05, params={"action_name": "player_1"})
     foot_slip = RewTerm(
         func=mdp.foot_slip_penalty,
         weight=-0.05,
@@ -360,6 +366,11 @@ class Player1RewardsCfg:
         weight=0.5,
         params={"side": 1, "max_progress": 0.05},
     )
+    base_intercept_progress = RewTerm(
+        func=mdp.agent_base_intercept_progress_reward,
+        weight=1.0,
+        params={"side": 1, "max_progress": 0.05},
+    )
     outgoing_quality = RewTerm(
         func=mdp.agent_outgoing_shot_quality_cost,
         weight=-0.25,
@@ -371,7 +382,8 @@ class Player1RewardsCfg:
             "direction_sigma": 0.15,
         },
     )
-    effective_hit = RewTerm(func=mdp.agent_effective_hit_reward, weight=1.0, params={"side": 1})
+    effective_hit = RewTerm(func=mdp.agent_effective_hit_reward, weight=2.0, params={"side": 1})
+    missed_receive = RewTerm(func=mdp.agent_missed_receive_cost, weight=-1.0, params={"side": 1})
     successful_cross = RewTerm(func=mdp.agent_successful_cross_reward, weight=2.0, params={"side": 1})
     stable_after_hit = RewTerm(func=mdp.agent_stable_after_hit_reward, weight=1.0, params={"side": 1})
     rally_result = RewTerm(func=mdp.agent_rally_result_reward, weight=10.0, params={"side": 1})
@@ -404,6 +416,7 @@ class DualAgentBadmintonEnvCfg(ManagerBasedRLEnvCfg):
     intercept_prediction_dt = 0.02
     intercept_min_height = 0.5
     intercept_max_height = 2.0
+    base_intercept_stance_offset = 0.7
 
     # Fall/recovery hysteresis.  These states affect reward only: a fall never
     # resolves the rally or terminates the episode.

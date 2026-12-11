@@ -1,6 +1,6 @@
 python \
   scripts/rsl_rl/export_125.py \
   --headless \
-  --checkpoint /绝对路径/model_xxxxx.pt \
-  --output_dir /绝对路径/exported \
+  --checkpoint /root/autodl-tmp/RLproj/BadmintonLab-Game/logs/rsl_rl/badmintonlab_game/2026-12-11_07-20-50/model_54000.pt \
+  --output_dir /root/autodl-tmp/RLproj/BadmintonLab-Game/logs/rsl_rl/badmintonlab_game/2026-12-11_07-20-50/exported \
   --filename policy.pt

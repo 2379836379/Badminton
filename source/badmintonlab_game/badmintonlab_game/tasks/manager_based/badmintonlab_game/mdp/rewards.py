@@ -164,6 +164,11 @@ def agent_effective_hit_reward(env: ManagerBasedRLEnv, side: int, hit_cap: int =
     return env.just_hit[:, side].float() * _hit_budget_mask(env, side, hit_cap) * _event_scale(env)
 
 
+def agent_missed_receive_cost(env: ManagerBasedRLEnv, side: int) -> torch.Tensor:
+    """Emit a one-shot cost when a legal receive opportunity ends without contact."""
+    return env.missed_receive_event[:, side].float() * _event_scale(env)
+
+
 def agent_successful_cross_reward(env: ManagerBasedRLEnv, side: int, hit_cap: int = 0) -> torch.Tensor:
     """Reward the hitter when its shuttlecock actually crosses the net."""
     return env.successful_cross_event[:, side].float() * _hit_budget_mask(env, side, hit_cap) * _event_scale(env)
@@ -223,6 +228,16 @@ def agent_intercept_progress_reward(
     """
     scale = max(float(max_progress), 1.0e-6)
     return torch.clamp(env.intercept_progress[:, side] / scale, min=-1.0, max=1.0)
+
+
+def agent_base_intercept_progress_reward(
+    env: ManagerBasedRLEnv,
+    side: int,
+    max_progress: float = 0.05,
+) -> torch.Tensor:
+    """Reward horizontal root movement toward the predicted hitting stance."""
+    scale = max(float(max_progress), 1.0e-6)
+    return torch.clamp(env.base_intercept_progress[:, side] / scale, min=-1.0, max=1.0)
 
 
 def agent_outgoing_shot_quality_cost(

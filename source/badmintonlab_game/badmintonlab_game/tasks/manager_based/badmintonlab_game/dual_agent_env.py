@@ -52,7 +52,13 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self.intercept_time = torch.zeros((n, 2), device=self.device)
         self.intercept_valid = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
         self.intercept_progress = torch.zeros((n, 2), device=self.device)
+        self.base_intercept_progress = torch.zeros((n, 2), device=self.device)
         self._previous_sweet_pos_w = torch.zeros((n, 2, 3), device=self.device)
+        self._previous_root_pos_w = torch.zeros((n, 2, 3), device=self.device)
+        self._episode_root_start_w = torch.zeros((n, 2, 3), device=self.device)
+        self._root_speed_sum = torch.zeros((n, 2), device=self.device)
+        self._root_speed_steps = torch.zeros((n, 2), dtype=torch.long, device=self.device)
+        self._base_progress_sum = torch.zeros((n, 2), device=self.device)
 
         self.return_history_window = max(int(cfg.return_history_window), 1)
         self.return_history = torch.zeros((n, 2, self.return_history_window), dtype=torch.bool, device=self.device)
@@ -65,6 +71,7 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self.return_contact_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
         self.successful_return_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
         self.missed_receive_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
+        self.missed_receive_event = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
         self.contact_failed_return_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
         self.opponent_fault_ended_opportunity_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
         self.net_fault_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
@@ -133,6 +140,7 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
                     "window, which must cover exactly one control step's substeps."
                 )
         self._reset_intercept_state(torch.arange(n, device=self.device))
+        self._reset_movement_state(torch.arange(n, device=self.device))
 
     def step(self, action: torch.Tensor):
         """Advance physics, update event state, compute rewards, and handle resets."""
@@ -356,6 +364,7 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
     def _update_intercept_state(self) -> None:
         """Update predicted targets and racket-only approach progress."""
         self.intercept_progress.zero_()
+        self.base_intercept_progress.zero_()
         for side, robot in enumerate(self._robots):
             point_w, time_s, valid = self._predict_intercept(side)
             sweet_pos_w = robot.data.body_pos_w[:, self._sweet_spot_ids[side]]
@@ -368,10 +377,37 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
             self.intercept_progress[:, side] = torch.where(
                 active, previous_distance - current_distance, torch.zeros_like(current_distance)
             )
+
+            # Stand behind the projected contact point toward the player's own
+            # baseline.  Progress is evaluated against the same current target
+            # for previous/current root positions, so target motion itself
+            # cannot create reward.
+            sign = 1.0 if side == 0 else -1.0
+            stance_target_xy = point_w[:, :2].clone()
+            stance_target_xy[:, 0] -= sign * float(self.cfg.base_intercept_stance_offset)
+            previous_root_distance = torch.linalg.norm(
+                stance_target_xy - self._previous_root_pos_w[:, side, :2], dim=-1
+            )
+            current_root_distance = torch.linalg.norm(
+                stance_target_xy - robot.data.root_pos_w[:, :2], dim=-1
+            )
+            base_progress = previous_root_distance - current_root_distance
+            self.base_intercept_progress[:, side] = torch.where(
+                active, base_progress, torch.zeros_like(base_progress)
+            )
+
+            episode_active = ~self.rally_resolved
+            root_speed = torch.linalg.norm(robot.data.root_lin_vel_w[:, :2], dim=-1)
+            self._root_speed_sum[:, side] += torch.where(
+                episode_active, root_speed, torch.zeros_like(root_speed)
+            )
+            self._root_speed_steps[:, side] += episode_active.long()
+            self._base_progress_sum[:, side] += self.base_intercept_progress[:, side]
             self.intercept_point_w[:, side] = point_w
             self.intercept_time[:, side] = time_s
             self.intercept_valid[:, side] = valid
             self._previous_sweet_pos_w[:, side] = sweet_pos_w
+            self._previous_root_pos_w[:, side] = robot.data.root_pos_w
 
     def _reset_intercept_state(self, env_ids: Sequence[int] | torch.Tensor) -> None:
         """Seed racket positions and prediction state without emitting progress."""
@@ -386,9 +422,23 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
             self.intercept_progress[env_ids, side] = 0.0
             self._previous_sweet_pos_w[env_ids, side] = sweet_pos_w[env_ids]
 
+    def _reset_movement_state(self, env_ids: Sequence[int] | torch.Tensor) -> None:
+        """Reset root-motion diagnostics and the base-progress potential."""
+        if len(env_ids) == 0:
+            return
+        for side, robot in enumerate(self._robots):
+            root_pos_w = robot.data.root_pos_w[env_ids]
+            self._previous_root_pos_w[env_ids, side] = root_pos_w
+            self._episode_root_start_w[env_ids, side] = root_pos_w
+        self.base_intercept_progress[env_ids] = 0.0
+        self._root_speed_sum[env_ids] = 0.0
+        self._root_speed_steps[env_ids] = 0
+        self._base_progress_sum[env_ids] = 0.0
+
     def _update_return_history(self) -> None:
         """Record whether each receive opportunity produces a successful return."""
         self.successful_cross_event.zero_()
+        self.missed_receive_event.zero_()
         local = self.curr_shuttle_pos_w - self.scene.env_origins
         previous_local = self.prev_shuttle_pos_w - self.scene.env_origins
         crossed_net_plane = crossed_net(previous_local, local, self.cfg.court)
@@ -433,6 +483,7 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
                 )
                 self.opponent_fault_ended_opportunity_count[resolved_ids[opponent_fault], side] += 1
                 self.missed_receive_count[resolved_ids[no_contact_miss], side] += 1
+                self.missed_receive_event[resolved_ids[no_contact_miss], side] = True
                 self.contact_failed_return_count[resolved_ids[contacted_but_failed], side] += 1
                 self.return_opportunity_pending[resolved_ids, side] = False
                 self.return_hit_pending[resolved_ids, side] = False
@@ -526,6 +577,21 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         player_1_falls = self._fall_count[env_ids, 1].float().mean()
         player_0_recoveries = self._recovery_count[env_ids, 0].float().mean()
         player_1_recoveries = self._recovery_count[env_ids, 1].float().mean()
+        mean_root_speeds = (
+            self._root_speed_sum[env_ids]
+            / self._root_speed_steps[env_ids].clamp(min=1).float()
+        ).mean(dim=0)
+        root_displacements = torch.stack(
+            [
+                torch.linalg.norm(
+                    robot.data.root_pos_w[env_ids, :2]
+                    - self._episode_root_start_w[env_ids, side, :2],
+                    dim=-1,
+                ).mean()
+                for side, robot in enumerate(self._robots)
+            ]
+        )
+        mean_base_progress = self._base_progress_sum[env_ids].mean(dim=0)
         player_0_stable_hit_rate = self._stable_hit_count[env_ids, 0].sum().float() / self.hit_count[
             env_ids, 0
         ].sum().clamp(min=1).float()
@@ -591,6 +657,11 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self.extras["log"]["Metrics/Balance/player_1_mean_recoveries"] = player_1_recoveries
         self.extras["log"]["Metrics/Balance/player_0_stable_hit_rate"] = player_0_stable_hit_rate
         self.extras["log"]["Metrics/Balance/player_1_stable_hit_rate"] = player_1_stable_hit_rate
+        for side in range(2):
+            player = f"player_{side}"
+            self.extras["log"][f"Metrics/Movement/{player}_mean_root_speed"] = mean_root_speeds[side]
+            self.extras["log"][f"Metrics/Movement/{player}_root_displacement"] = root_displacements[side]
+            self.extras["log"][f"Metrics/Movement/{player}_base_progress"] = mean_base_progress[side]
         opening_hitter = self.initial_hitter[env_ids]
         self.just_hit[env_ids] = False
         self.next_hitter[env_ids] = opening_hitter
@@ -609,6 +680,7 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self.approach_reward_pending[env_ids] = False
         self.approach_reward_pending[env_ids, opening_hitter] = True
         self.intercept_progress[env_ids] = 0.0
+        self.base_intercept_progress[env_ids] = 0.0
         self.return_opportunity_slot[env_ids] = -1
         self.return_opportunity_pending[env_ids] = False
         self.return_hit_pending[env_ids] = False
@@ -617,6 +689,7 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self.return_contact_count[env_ids] = 0
         self.successful_return_count[env_ids] = 0
         self.missed_receive_count[env_ids] = 0
+        self.missed_receive_event[env_ids] = False
         self.contact_failed_return_count[env_ids] = 0
         self.opponent_fault_ended_opportunity_count[env_ids] = 0
         self.net_fault_count[env_ids] = 0
@@ -646,3 +719,5 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
             self._reset_amp_history(env_ids)
         if hasattr(self, "intercept_point_w"):
             self._reset_intercept_state(env_ids)
+        if hasattr(self, "_episode_root_start_w"):
+            self._reset_movement_state(env_ids)
