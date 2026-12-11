@@ -25,7 +25,7 @@ class AmpPpoAlgorithmCfg(RslRlPpoAlgorithmCfg):
     amp_reward_dt: float = 0.02
     amp_hidden_dims: list[int] = [256, 128]
     amp_learning_rate: float = 3.0e-5
-    amp_style_reward_weight: float = 0.10
+    amp_style_reward_weight: float = 0.20
     amp_reward_clip: float = 1.0
     amp_policy_samples_per_step: int = 256
     amp_batch_size: int = 512

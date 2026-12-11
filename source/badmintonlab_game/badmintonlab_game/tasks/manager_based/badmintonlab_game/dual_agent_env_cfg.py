@@ -267,6 +267,11 @@ class Player0RewardsCfg:
     )
     base_intercept_progress = RewTerm(
         func=mdp.agent_base_intercept_progress_reward,
+        weight=0.0,
+        params={"side": 0, "max_progress": 0.05},
+    )
+    support_center_intercept_progress = RewTerm(
+        func=mdp.agent_support_center_intercept_progress_reward,
         weight=4.0,
         params={"side": 0, "max_progress": 0.05},
     )
@@ -274,6 +279,12 @@ class Player0RewardsCfg:
         func=mdp.agent_footstep_intercept_progress_reward,
         weight=2.0,
         params={"side": 0, "max_progress": 0.02},
+    )
+    completed_step = RewTerm(func=mdp.agent_completed_step_reward, weight=1.0, params={"side": 0})
+    lean_without_step = RewTerm(
+        func=mdp.agent_lean_without_step_cost,
+        weight=-0.5,
+        params={"side": 0},
     )
     outgoing_quality = RewTerm(
         func=mdp.agent_outgoing_shot_quality_cost,
@@ -373,6 +384,11 @@ class Player1RewardsCfg:
     )
     base_intercept_progress = RewTerm(
         func=mdp.agent_base_intercept_progress_reward,
+        weight=0.0,
+        params={"side": 1, "max_progress": 0.05},
+    )
+    support_center_intercept_progress = RewTerm(
+        func=mdp.agent_support_center_intercept_progress_reward,
         weight=4.0,
         params={"side": 1, "max_progress": 0.05},
     )
@@ -380,6 +396,12 @@ class Player1RewardsCfg:
         func=mdp.agent_footstep_intercept_progress_reward,
         weight=2.0,
         params={"side": 1, "max_progress": 0.02},
+    )
+    completed_step = RewTerm(func=mdp.agent_completed_step_reward, weight=1.0, params={"side": 1})
+    lean_without_step = RewTerm(
+        func=mdp.agent_lean_without_step_cost,
+        weight=-0.5,
+        params={"side": 1},
     )
     outgoing_quality = RewTerm(
         func=mdp.agent_outgoing_shot_quality_cost,
@@ -430,7 +452,13 @@ class DualAgentBadmintonEnvCfg(ManagerBasedRLEnvCfg):
     base_intercept_foot_clearance = 0.035
     base_intercept_support_max_vertical_speed = 0.2
     base_intercept_foot_min_target_distance = 0.15
-    base_intercept_root_progress_scale = 0.005
+    base_intercept_support_progress_scale = 0.005
+    base_intercept_foot_landing_clearance = 0.0175
+    base_intercept_min_step_length = 0.08
+    base_intercept_min_completed_support_progress = 0.03
+    base_intercept_lean_min_target_distance = 0.25
+    base_intercept_lean_min_root_speed = 0.15
+    base_intercept_lean_max_support_speed = 0.03
     base_intercept_time_reference = 0.2
     base_intercept_min_time = 0.1
     base_intercept_min_urgency = 0.5

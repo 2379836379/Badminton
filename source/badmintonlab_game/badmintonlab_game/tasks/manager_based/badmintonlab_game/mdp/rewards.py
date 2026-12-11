@@ -240,6 +240,20 @@ def agent_base_intercept_progress_reward(
     return torch.clamp(env.base_intercept_progress[:, side] / scale, min=-1.0, max=1.0)
 
 
+def agent_support_center_intercept_progress_reward(
+    env: ManagerBasedRLEnv,
+    side: int,
+    max_progress: float = 0.05,
+) -> torch.Tensor:
+    """Reward both feet's horizontal midpoint moving toward the hitting stance."""
+    scale = max(float(max_progress), 1.0e-6)
+    return torch.clamp(
+        env.support_center_intercept_progress[:, side] / scale,
+        min=-1.0,
+        max=1.0,
+    )
+
+
 def agent_footstep_intercept_progress_reward(
     env: ManagerBasedRLEnv,
     side: int,
@@ -248,6 +262,16 @@ def agent_footstep_intercept_progress_reward(
     """Reward signed, root-supported swing-foot progress toward the hitting stance."""
     scale = max(float(max_progress), 1.0e-6)
     return torch.clamp(env.footstep_intercept_progress[:, side] / scale, min=-1.0, max=1.0)
+
+
+def agent_completed_step_reward(env: ManagerBasedRLEnv, side: int) -> torch.Tensor:
+    """Reward one completed, directed landing step exactly once."""
+    return env.completed_step_event[:, side].float() * _event_scale(env)
+
+
+def agent_lean_without_step_cost(env: ManagerBasedRLEnv, side: int) -> torch.Tensor:
+    """Penalize root motion while the two-foot support center stays still."""
+    return env.lean_without_step[:, side]
 
 
 def agent_outgoing_shot_quality_cost(
