@@ -240,6 +240,16 @@ def agent_base_intercept_progress_reward(
     return torch.clamp(env.base_intercept_progress[:, side] / scale, min=-1.0, max=1.0)
 
 
+def agent_footstep_intercept_progress_reward(
+    env: ManagerBasedRLEnv,
+    side: int,
+    max_progress: float = 0.02,
+) -> torch.Tensor:
+    """Reward signed, root-supported swing-foot progress toward the hitting stance."""
+    scale = max(float(max_progress), 1.0e-6)
+    return torch.clamp(env.footstep_intercept_progress[:, side] / scale, min=-1.0, max=1.0)
+
+
 def agent_outgoing_shot_quality_cost(
     env: ManagerBasedRLEnv,
     shuttle_cfg: SceneEntityCfg,

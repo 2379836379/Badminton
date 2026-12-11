@@ -17,12 +17,15 @@ class AmpPpoAlgorithmCfg(RslRlPpoAlgorithmCfg):
     class_name: str = "AMPPPO"
 
     amp_motion_dir: str = _T1_MOTION_DIR
-    amp_motion_pattern: str = "*_FINAL.npz"
+    # The eight directional footwork clips: forward/back, left/right, and
+    # four diagonal approaches. Keep receiving/idle/serve clips out of this
+    # footwork-focused AMP phase.
+    amp_motion_pattern: str = "*_step_*_FINAL.npz"
     amp_transition_steps: int = 4
     amp_reward_dt: float = 0.02
     amp_hidden_dims: list[int] = [256, 128]
     amp_learning_rate: float = 3.0e-5
-    amp_style_reward_weight: float = 0.01
+    amp_style_reward_weight: float = 0.10
     amp_reward_clip: float = 1.0
     amp_policy_samples_per_step: int = 256
     amp_batch_size: int = 512
@@ -41,9 +44,9 @@ class PPORunnerCfg(RslRlOnPolicyRunnerCfg):
     max_iterations = 50000
     save_interval = 500
     experiment_name = "badmintonlab_game"
-    # On checkpoint resume, override the learned exploration noise for the
-    # temporary balance-rescue phase.  Set to None when normal training resumes.
-    resume_noise_std: float | None = 0.2
+    # Temporarily increase resumed exploration during the footwork-rescue phase.
+    # Restore to 0.2 when normal joint hitting/balance fine-tuning resumes.
+    resume_noise_std: float | None = 0.3
     policy = RslRlPpoActorCriticCfg(
         init_noise_std=0.3,
         noise_std_type="log",

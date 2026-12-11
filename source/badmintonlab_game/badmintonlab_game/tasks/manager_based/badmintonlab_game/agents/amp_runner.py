@@ -83,8 +83,17 @@ class AMPOnPolicyRunner(OnPolicyRunner):
         if resumed_training:
             self.current_learning_iteration = checkpoint["iter"]
         if load_discriminator and "amp_discriminator_state_dict" in checkpoint:
-            self.alg.load_discriminator_checkpoint(checkpoint, load_optimizer=optimizer_compatible)
-            self.alg.set_discriminator_frozen(checkpoint.get("amp_freeze_discriminator", False))
+            saved_signature = checkpoint.get("amp_reference_signature")
+            current_signature = self.alg.discriminator_checkpoint()["amp_reference_signature"]
+            if saved_signature is None or saved_signature.get("files") != current_signature["files"]:
+                warnings.warn(
+                    "AMP reference clips changed; keeping the resumed policy and PPO optimizer, "
+                    "but starting a fresh discriminator and AMP optimizer for the new clip set.",
+                    stacklevel=2,
+                )
+            else:
+                self.alg.load_discriminator_checkpoint(checkpoint, load_optimizer=optimizer_compatible)
+                self.alg.set_discriminator_frozen(checkpoint.get("amp_freeze_discriminator", False))
         return checkpoint.get("infos")
 
     def train_mode(self):

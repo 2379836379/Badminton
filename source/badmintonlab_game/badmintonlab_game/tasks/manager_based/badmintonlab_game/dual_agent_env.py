@@ -53,8 +53,10 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self.intercept_valid = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
         self.intercept_progress = torch.zeros((n, 2), device=self.device)
         self.base_intercept_progress = torch.zeros((n, 2), device=self.device)
+        self.footstep_intercept_progress = torch.zeros((n, 2), device=self.device)
         self._previous_sweet_pos_w = torch.zeros((n, 2, 3), device=self.device)
         self._previous_root_pos_w = torch.zeros((n, 2, 3), device=self.device)
+        self._previous_foot_pos_w = torch.zeros((n, 2, 2, 3), device=self.device)
         self._episode_root_start_w = torch.zeros((n, 2, 3), device=self.device)
         self._root_speed_sum = torch.zeros((n, 2), device=self.device)
         self._root_speed_steps = torch.zeros((n, 2), dtype=torch.long, device=self.device)
@@ -107,6 +109,9 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self._shuttle: RigidObject = self.scene["shuttle"]
         self._robots: tuple[Articulation, Articulation] = (self.scene["robot_0"], self.scene["robot_1"])
         self._sweet_spot_ids = tuple(robot.find_bodies("racket_sweet_spot")[0][0] for robot in self._robots)
+        self._foot_body_ids = tuple(
+            robot.find_bodies(["left_foot_link", "right_foot_link"])[0] for robot in self._robots
+        )
         self._contacts: tuple[ContactSensor, ContactSensor] = (
             self.scene.sensors["racket_contact_0"],
             self.scene.sensors["racket_contact_1"],
@@ -365,6 +370,7 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         """Update predicted targets and racket-only approach progress."""
         self.intercept_progress.zero_()
         self.base_intercept_progress.zero_()
+        self.footstep_intercept_progress.zero_()
         for side, robot in enumerate(self._robots):
             point_w, time_s, valid = self._predict_intercept(side)
             sweet_pos_w = robot.data.body_pos_w[:, self._sweet_spot_ids[side]]
@@ -404,6 +410,52 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
                 active, time_weighted_progress, torch.zeros_like(time_weighted_progress)
             )
 
+            # A valid step has exactly one foot lifted relative to the other,
+            # a vertically stable support foot, and simultaneous root progress
+            # toward a stance target that is still meaningfully far away.
+            # Keep signed foot progress so reversing the swing cannot farm
+            # positive-only reward.
+            foot_pos_w = robot.data.body_pos_w[:, self._foot_body_ids[side], :]
+            foot_vel_w = robot.data.body_lin_vel_w[:, self._foot_body_ids[side], :]
+            previous_foot_pos_w = self._previous_foot_pos_w[:, side]
+            previous_foot_distance = torch.linalg.norm(
+                stance_target_xy.unsqueeze(1) - previous_foot_pos_w[..., :2], dim=-1
+            )
+            current_foot_distance = torch.linalg.norm(
+                stance_target_xy.unsqueeze(1) - foot_pos_w[..., :2], dim=-1
+            )
+            foot_progress = previous_foot_distance - current_foot_distance
+            foot_clearance = foot_pos_w[..., 2] - foot_pos_w[..., 2].amin(dim=-1, keepdim=True)
+            foot_is_swinging = foot_clearance > float(self.cfg.base_intercept_foot_clearance)
+            single_swing = foot_is_swinging.sum(dim=-1) == 1
+            support_vertical_speed = torch.where(
+                foot_is_swinging,
+                torch.zeros_like(foot_vel_w[..., 2]),
+                foot_vel_w[..., 2].abs(),
+            ).amax(dim=-1)
+            support_stable = support_vertical_speed < float(
+                self.cfg.base_intercept_support_max_vertical_speed
+            )
+            signed_swing_progress = torch.where(
+                foot_is_swinging, foot_progress, torch.zeros_like(foot_progress)
+            ).sum(dim=-1)
+            root_progress_gate = torch.clamp(
+                base_progress / float(self.cfg.base_intercept_root_progress_scale),
+                min=0.0,
+                max=1.0,
+            )
+            valid_step = (
+                active
+                & single_swing
+                & support_stable
+                & (current_root_distance > float(self.cfg.base_intercept_foot_min_target_distance))
+            )
+            gated_foot_progress = signed_swing_progress * root_progress_gate
+            self.footstep_intercept_progress[:, side] = torch.where(
+                valid_step, gated_foot_progress, torch.zeros_like(gated_foot_progress)
+            )
+            self._previous_foot_pos_w[:, side] = foot_pos_w
+
             episode_active = ~self.rally_resolved
             root_speed = torch.linalg.norm(robot.data.root_lin_vel_w[:, :2], dim=-1)
             self._root_speed_sum[:, side] += torch.where(
@@ -439,6 +491,11 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
             self._previous_root_pos_w[env_ids, side] = root_pos_w
             self._episode_root_start_w[env_ids, side] = root_pos_w
         self.base_intercept_progress[env_ids] = 0.0
+        self.footstep_intercept_progress[env_ids] = 0.0
+        for side, robot in enumerate(self._robots):
+            self._previous_foot_pos_w[env_ids, side] = robot.data.body_pos_w[env_ids][
+                :, self._foot_body_ids[side], :
+            ]
         self._root_speed_sum[env_ids] = 0.0
         self._root_speed_steps[env_ids] = 0
         self._base_progress_sum[env_ids] = 0.0
