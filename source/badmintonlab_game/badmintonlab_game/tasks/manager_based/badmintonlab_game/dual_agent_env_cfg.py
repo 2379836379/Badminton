@@ -243,7 +243,7 @@ class Player0RewardsCfg:
     joint_limit = RewTerm(
         func=mdp.joint_pos_limits, weight=-3.0, params={"asset_cfg": SceneEntityCfg("robot_0", joint_names=[".*"])}
     )
-    action_rate = RewTerm(func=mdp.agent_action_rate_l2, weight=-0.05, params={"action_name": "player_0"})
+    action_rate = RewTerm(func=mdp.agent_action_rate_l2, weight=-0.025, params={"action_name": "player_0"})
     foot_slip = RewTerm(
         func=mdp.foot_slip_penalty,
         weight=-0.05,
@@ -262,12 +262,12 @@ class Player0RewardsCfg:
     )
     intercept_progress = RewTerm(
         func=mdp.agent_intercept_progress_reward,
-        weight=0.5,
-        params={"side": 0, "max_progress": 0.05},
+        weight=0.25,
+        params={"side": 0, "max_progress": 0.02},
     )
     base_intercept_progress = RewTerm(
         func=mdp.agent_base_intercept_progress_reward,
-        weight=1.0,
+        weight=2.0,
         params={"side": 0, "max_progress": 0.05},
     )
     outgoing_quality = RewTerm(
@@ -344,7 +344,7 @@ class Player1RewardsCfg:
     joint_limit = RewTerm(
         func=mdp.joint_pos_limits, weight=-3.0, params={"asset_cfg": SceneEntityCfg("robot_1", joint_names=[".*"])}
     )
-    action_rate = RewTerm(func=mdp.agent_action_rate_l2, weight=-0.05, params={"action_name": "player_1"})
+    action_rate = RewTerm(func=mdp.agent_action_rate_l2, weight=-0.025, params={"action_name": "player_1"})
     foot_slip = RewTerm(
         func=mdp.foot_slip_penalty,
         weight=-0.05,
@@ -363,12 +363,12 @@ class Player1RewardsCfg:
     )
     intercept_progress = RewTerm(
         func=mdp.agent_intercept_progress_reward,
-        weight=0.5,
-        params={"side": 1, "max_progress": 0.05},
+        weight=0.25,
+        params={"side": 1, "max_progress": 0.02},
     )
     base_intercept_progress = RewTerm(
         func=mdp.agent_base_intercept_progress_reward,
-        weight=1.0,
+        weight=2.0,
         params={"side": 1, "max_progress": 0.05},
     )
     outgoing_quality = RewTerm(
@@ -416,7 +416,11 @@ class DualAgentBadmintonEnvCfg(ManagerBasedRLEnvCfg):
     intercept_prediction_dt = 0.02
     intercept_min_height = 0.5
     intercept_max_height = 2.0
-    base_intercept_stance_offset = 0.7
+    base_intercept_stance_offset = 0.5
+    base_intercept_time_reference = 0.2
+    base_intercept_min_time = 0.1
+    base_intercept_min_urgency = 0.5
+    base_intercept_max_urgency = 2.0
 
     # Fall/recovery hysteresis.  These states affect reward only: a fall never
     # resolves the rally or terminates the episode.

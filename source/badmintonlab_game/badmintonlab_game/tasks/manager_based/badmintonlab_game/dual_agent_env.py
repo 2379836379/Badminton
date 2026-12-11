@@ -378,22 +378,30 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
                 active, previous_distance - current_distance, torch.zeros_like(current_distance)
             )
 
-            # Stand behind the projected contact point toward the player's own
-            # baseline.  Progress is evaluated against the same current target
-            # for previous/current root positions, so target motion itself
-            # cannot create reward.
-            sign = 1.0 if side == 0 else -1.0
+            # Place the stance target behind the projected contact point on
+            # the player's own-court side.  Its geometry depends only on the
+            # court side and predicted contact point, never on the current
+            # root position, so progress remains a meaningful distance change.
+            root_xy = robot.data.root_pos_w[:, :2]
             stance_target_xy = point_w[:, :2].clone()
-            stance_target_xy[:, 0] -= sign * float(self.cfg.base_intercept_stance_offset)
+            own_court_direction = 1.0 if side == 0 else -1.0
+            stance_target_xy[:, 0] -= own_court_direction * float(self.cfg.base_intercept_stance_offset)
             previous_root_distance = torch.linalg.norm(
                 stance_target_xy - self._previous_root_pos_w[:, side, :2], dim=-1
             )
             current_root_distance = torch.linalg.norm(
-                stance_target_xy - robot.data.root_pos_w[:, :2], dim=-1
+                stance_target_xy - root_xy, dim=-1
             )
             base_progress = previous_root_distance - current_root_distance
+            urgency = torch.clamp(
+                float(self.cfg.base_intercept_time_reference)
+                / time_s.clamp(min=float(self.cfg.base_intercept_min_time)),
+                min=float(self.cfg.base_intercept_min_urgency),
+                max=float(self.cfg.base_intercept_max_urgency),
+            )
+            time_weighted_progress = base_progress * urgency
             self.base_intercept_progress[:, side] = torch.where(
-                active, base_progress, torch.zeros_like(base_progress)
+                active, time_weighted_progress, torch.zeros_like(time_weighted_progress)
             )
 
             episode_active = ~self.rally_resolved
