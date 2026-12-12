@@ -55,6 +55,8 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self.base_intercept_progress = torch.zeros((n, 2), device=self.device)
         self.support_center_intercept_progress = torch.zeros((n, 2), device=self.device)
         self.footstep_intercept_progress = torch.zeros((n, 2), device=self.device)
+        self.both_feet_intercept_progress = torch.zeros((n, 2), device=self.device)
+        self.stance_stretch = torch.zeros((n, 2), device=self.device)
         self._previous_sweet_pos_w = torch.zeros((n, 2, 3), device=self.device)
         self._previous_root_pos_w = torch.zeros((n, 2, 3), device=self.device)
         self._previous_foot_pos_w = torch.zeros((n, 2, 2, 3), device=self.device)
@@ -68,12 +70,19 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self._locked_stance_time = torch.zeros((n, 2), device=self.device)
         self._locked_stance_valid = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
         self._opportunity_support_start_xy = torch.zeros((n, 2, 2), device=self.device)
+        self._opportunity_foot_start_xy = torch.zeros((n, 2, 2, 2), device=self.device)
+        self._previous_both_feet_potential = torch.zeros((n, 2), device=self.device)
         self._swing_foot = torch.full((n, 2), -1, dtype=torch.long, device=self.device)
         self._swing_takeoff_xy = torch.zeros((n, 2, 2), device=self.device)
-        self.completed_step_event = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
+        self._pending_trailing_foot = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
+        self._gait_lead_foot = torch.full((n, 2), -1, dtype=torch.long, device=self.device)
+        self.completed_gait_cycle_event = torch.zeros((n, 2), dtype=torch.bool, device=self.device)
         self.lean_without_step = torch.zeros((n, 2), device=self.device)
-        self._completed_step_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
-        self._completed_step_length_sum = torch.zeros((n, 2), device=self.device)
+        self._both_feet_progress_sum = torch.zeros((n, 2), device=self.device)
+        self._completed_gait_cycle_count = torch.zeros((n, 2), dtype=torch.long, device=self.device)
+        self._trailing_step_length_sum = torch.zeros((n, 2), device=self.device)
+        self._stance_stretch_sum = torch.zeros((n, 2), device=self.device)
+        self._stance_stretch_active_steps = torch.zeros((n, 2), dtype=torch.long, device=self.device)
         self._lean_without_step_sum = torch.zeros((n, 2), device=self.device)
         self._lean_active_steps = torch.zeros((n, 2), dtype=torch.long, device=self.device)
 
@@ -387,7 +396,9 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self.base_intercept_progress.zero_()
         self.support_center_intercept_progress.zero_()
         self.footstep_intercept_progress.zero_()
-        self.completed_step_event.zero_()
+        self.both_feet_intercept_progress.zero_()
+        self.stance_stretch.zero_()
+        self.completed_gait_cycle_event.zero_()
         self.lean_without_step.zero_()
         env_indices = torch.arange(self.num_envs, device=self.device)
         for side, robot in enumerate(self._robots):
@@ -421,6 +432,9 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
             self._locked_stance_valid[ended, side] = False
             self._locked_stance_time[ended, side] = 0.0
             self._swing_foot[ended, side] = -1
+            self._pending_trailing_foot[ended, side] = False
+            self._gait_lead_foot[ended, side] = -1
+            self._previous_both_feet_potential[ended, side] = 0.0
 
             new_opportunity = (
                 receiving
@@ -435,6 +449,12 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
             self._opportunity_support_start_xy[new_opportunity, side] = support_center_xy[
                 new_opportunity
             ]
+            self._opportunity_foot_start_xy[new_opportunity, side] = foot_pos_w[
+                new_opportunity, :, :2
+            ]
+            self._previous_both_feet_potential[new_opportunity, side] = 0.0
+            self._pending_trailing_foot[new_opportunity, side] = False
+            self._gait_lead_foot[new_opportunity, side] = -1
             self._locked_stance_valid[new_opportunity, side] = True
 
             continuing = self._locked_stance_valid[:, side] & (~new_opportunity)
@@ -448,6 +468,11 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
                 & (~self.rally_resolved)
             )
             stance_target_xy = self._locked_stance_target_xy[:, side]
+            target_direction = stance_target_xy - self._opportunity_support_start_xy[:, side]
+            opportunity_target_distance = torch.linalg.norm(
+                target_direction, dim=-1, keepdim=True
+            )
+            target_direction = target_direction / opportunity_target_distance.clamp(min=1.0e-6)
 
             root_xy = robot.data.root_pos_w[:, :2]
             previous_root_distance = torch.linalg.norm(
@@ -482,6 +507,34 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
                 movement_active,
                 time_weighted_support_progress,
                 torch.zeros_like(time_weighted_support_progress),
+            )
+
+            # Use the lagging foot's cumulative displacement as a potential.
+            # Moving only the lead foot leaves this value unchanged; reward is
+            # produced when the trailing foot follows and the whole stance moves.
+            foot_displacement_from_start = (
+                foot_pos_w[..., :2] - self._opportunity_foot_start_xy[:, side]
+            )
+            foot_forward_displacement = torch.sum(
+                foot_displacement_from_start * target_direction.unsqueeze(1), dim=-1
+            )
+            foot_forward_displacement = torch.minimum(
+                foot_forward_displacement,
+                opportunity_target_distance,
+            )
+            both_feet_potential = foot_forward_displacement.amin(dim=-1)
+            both_feet_progress = (
+                both_feet_potential - self._previous_both_feet_potential[:, side]
+            ) * urgency
+            self.both_feet_intercept_progress[:, side] = torch.where(
+                movement_active,
+                both_feet_progress,
+                torch.zeros_like(both_feet_progress),
+            )
+            self._previous_both_feet_potential[:, side] = torch.where(
+                movement_active,
+                both_feet_potential,
+                torch.zeros_like(both_feet_potential),
             )
 
             previous_foot_distance = torch.linalg.norm(
@@ -549,18 +602,10 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
             step_displacement = (
                 tracked_foot_pos_xy - self._swing_takeoff_xy[:, side]
             )
-            target_direction = (
-                stance_target_xy - self._opportunity_support_start_xy[:, side]
-            )
-            target_direction = target_direction / torch.linalg.norm(
-                target_direction, dim=-1, keepdim=True
-            ).clamp(min=1.0e-6)
             directed_step_length = torch.sum(step_displacement * target_direction, dim=-1)
-            opportunity_start_distance = torch.linalg.norm(
-                stance_target_xy - self._opportunity_support_start_xy[:, side], dim=-1
-            )
+            opportunity_start_distance = opportunity_target_distance.squeeze(-1)
             opportunity_support_progress = opportunity_start_distance - current_support_distance
-            completed_step = (
+            qualifying_landing = (
                 landed
                 & (directed_step_length >= float(self.cfg.base_intercept_min_step_length))
                 & (
@@ -568,12 +613,62 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
                     >= float(self.cfg.base_intercept_min_completed_support_progress)
                 )
             )
-            self.completed_step_event[:, side] = completed_step
-            self._completed_step_count[completed_step, side] += 1
-            self._completed_step_length_sum[completed_step, side] += directed_step_length[
-                completed_step
+            lead_landing = qualifying_landing & (~self._pending_trailing_foot[:, side])
+            trailing_landing = (
+                landed
+                & self._pending_trailing_foot[:, side]
+                & (tracked_foot != self._gait_lead_foot[:, side])
+                & (
+                    directed_step_length
+                    >= float(self.cfg.base_intercept_min_trailing_step_length)
+                )
+                & (
+                    both_feet_potential
+                    >= float(self.cfg.base_intercept_min_gait_cycle_progress)
+                )
+            )
+            self._pending_trailing_foot[lead_landing, side] = True
+            self._gait_lead_foot[lead_landing, side] = tracked_foot[lead_landing]
+            self.completed_gait_cycle_event[:, side] = trailing_landing
+            self._completed_gait_cycle_count[trailing_landing, side] += 1
+            self._trailing_step_length_sum[trailing_landing, side] += directed_step_length[
+                trailing_landing
             ]
+            self._pending_trailing_foot[trailing_landing, side] = False
+            self._gait_lead_foot[trailing_landing, side] = -1
             self._swing_foot[landed, side] = -1
+
+            initial_foot_projection = torch.sum(
+                self._opportunity_foot_start_xy[:, side]
+                * target_direction.unsqueeze(1),
+                dim=-1,
+            )
+            current_foot_projection = torch.sum(
+                foot_pos_w[..., :2] * target_direction.unsqueeze(1), dim=-1
+            )
+            initial_stance_span = torch.abs(
+                initial_foot_projection[:, 0] - initial_foot_projection[:, 1]
+            )
+            current_stance_span = torch.abs(
+                current_foot_projection[:, 0] - current_foot_projection[:, 1]
+            )
+            excessive_stance_span = torch.relu(
+                current_stance_span
+                - initial_stance_span
+                - float(self.cfg.base_intercept_max_extra_stance_span)
+            )
+            normalized_stance_stretch = torch.clamp(
+                excessive_stance_span
+                / float(self.cfg.base_intercept_stance_stretch_scale),
+                min=0.0,
+                max=1.0,
+            )
+            stretch_active = movement_active & self._pending_trailing_foot[:, side]
+            self.stance_stretch[:, side] = torch.where(
+                stretch_active,
+                normalized_stance_stretch,
+                torch.zeros_like(normalized_stance_stretch),
+            )
 
             root_speed = torch.linalg.norm(robot.data.root_lin_vel_w[:, :2], dim=-1)
             support_center_speed = torch.linalg.norm(
@@ -603,6 +698,9 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
             self._root_speed_steps[:, side] += episode_active.long()
             self._base_progress_sum[:, side] += self.base_intercept_progress[:, side]
             self._support_center_progress_sum[:, side] += self.support_center_intercept_progress[:, side]
+            self._both_feet_progress_sum[:, side] += self.both_feet_intercept_progress[:, side]
+            self._stance_stretch_sum[:, side] += self.stance_stretch[:, side]
+            self._stance_stretch_active_steps[:, side] += stretch_active.long()
             self.intercept_point_w[:, side] = point_w
             self.intercept_time[:, side] = time_s
             self.intercept_valid[:, side] = valid
@@ -633,6 +731,8 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self.base_intercept_progress[env_ids] = 0.0
         self.support_center_intercept_progress[env_ids] = 0.0
         self.footstep_intercept_progress[env_ids] = 0.0
+        self.both_feet_intercept_progress[env_ids] = 0.0
+        self.stance_stretch[env_ids] = 0.0
         for side, robot in enumerate(self._robots):
             self._previous_foot_pos_w[env_ids, side] = robot.data.body_pos_w[env_ids][
                 :, self._foot_body_ids[side], :
@@ -648,12 +748,19 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         self._locked_stance_time[env_ids] = 0.0
         self._locked_stance_valid[env_ids] = False
         self._opportunity_support_start_xy[env_ids] = 0.0
+        self._opportunity_foot_start_xy[env_ids] = 0.0
+        self._previous_both_feet_potential[env_ids] = 0.0
         self._swing_foot[env_ids] = -1
         self._swing_takeoff_xy[env_ids] = 0.0
-        self.completed_step_event[env_ids] = False
+        self._pending_trailing_foot[env_ids] = False
+        self._gait_lead_foot[env_ids] = -1
+        self.completed_gait_cycle_event[env_ids] = False
         self.lean_without_step[env_ids] = 0.0
-        self._completed_step_count[env_ids] = 0
-        self._completed_step_length_sum[env_ids] = 0.0
+        self._both_feet_progress_sum[env_ids] = 0.0
+        self._completed_gait_cycle_count[env_ids] = 0
+        self._trailing_step_length_sum[env_ids] = 0.0
+        self._stance_stretch_sum[env_ids] = 0.0
+        self._stance_stretch_active_steps[env_ids] = 0
         self._lean_without_step_sum[env_ids] = 0.0
         self._lean_active_steps[env_ids] = 0
 
@@ -827,9 +934,13 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
         )
         mean_base_progress = self._base_progress_sum[env_ids].mean(dim=0)
         mean_support_center_progress = self._support_center_progress_sum[env_ids].mean(dim=0)
-        mean_completed_steps = self._completed_step_count[env_ids].float().mean(dim=0)
-        mean_step_lengths = self._completed_step_length_sum[env_ids].sum(dim=0) / (
-            self._completed_step_count[env_ids].sum(dim=0).clamp(min=1).float()
+        mean_both_feet_progress = self._both_feet_progress_sum[env_ids].mean(dim=0)
+        mean_completed_gait_cycles = self._completed_gait_cycle_count[env_ids].float().mean(dim=0)
+        mean_trailing_step_lengths = self._trailing_step_length_sum[env_ids].sum(dim=0) / (
+            self._completed_gait_cycle_count[env_ids].sum(dim=0).clamp(min=1).float()
+        )
+        stance_stretch_rates = self._stance_stretch_sum[env_ids].sum(dim=0) / (
+            self._stance_stretch_active_steps[env_ids].sum(dim=0).clamp(min=1).float()
         )
         lean_without_step_rates = self._lean_without_step_sum[env_ids].sum(dim=0) / (
             self._lean_active_steps[env_ids].sum(dim=0).clamp(min=1).float()
@@ -910,11 +1021,17 @@ class DualAgentBadmintonEnv(ManagerBasedRLEnv):
             self.extras["log"][f"Metrics/Movement/{player}_support_center_displacement"] = (
                 support_center_displacements[side]
             )
-            self.extras["log"][f"Metrics/Movement/{player}_completed_steps"] = (
-                mean_completed_steps[side]
+            self.extras["log"][f"Metrics/Movement/{player}_both_feet_progress"] = (
+                mean_both_feet_progress[side]
             )
-            self.extras["log"][f"Metrics/Movement/{player}_mean_step_length"] = (
-                mean_step_lengths[side]
+            self.extras["log"][f"Metrics/Movement/{player}_completed_gait_cycles"] = (
+                mean_completed_gait_cycles[side]
+            )
+            self.extras["log"][f"Metrics/Movement/{player}_mean_trailing_step_length"] = (
+                mean_trailing_step_lengths[side]
+            )
+            self.extras["log"][f"Metrics/Movement/{player}_stance_stretch_rate"] = (
+                stance_stretch_rates[side]
             )
             self.extras["log"][f"Metrics/Movement/{player}_lean_without_step_rate"] = (
                 lean_without_step_rates[side]

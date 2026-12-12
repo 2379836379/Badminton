@@ -272,15 +272,25 @@ class Player0RewardsCfg:
     )
     support_center_intercept_progress = RewTerm(
         func=mdp.agent_support_center_intercept_progress_reward,
-        weight=4.0,
+        weight=1.0,
         params={"side": 0, "max_progress": 0.05},
     )
     footstep_intercept_progress = RewTerm(
         func=mdp.agent_footstep_intercept_progress_reward,
-        weight=2.0,
+        weight=0.5,
         params={"side": 0, "max_progress": 0.02},
     )
-    completed_step = RewTerm(func=mdp.agent_completed_step_reward, weight=1.0, params={"side": 0})
+    both_feet_intercept_progress = RewTerm(
+        func=mdp.agent_both_feet_intercept_progress_reward,
+        weight=4.0,
+        params={"side": 0, "max_progress": 0.02},
+    )
+    completed_gait_cycle = RewTerm(
+        func=mdp.agent_completed_gait_cycle_reward,
+        weight=2.0,
+        params={"side": 0},
+    )
+    stance_stretch = RewTerm(func=mdp.agent_stance_stretch_cost, weight=-1.0, params={"side": 0})
     lean_without_step = RewTerm(
         func=mdp.agent_lean_without_step_cost,
         weight=-0.5,
@@ -389,15 +399,25 @@ class Player1RewardsCfg:
     )
     support_center_intercept_progress = RewTerm(
         func=mdp.agent_support_center_intercept_progress_reward,
-        weight=4.0,
+        weight=1.0,
         params={"side": 1, "max_progress": 0.05},
     )
     footstep_intercept_progress = RewTerm(
         func=mdp.agent_footstep_intercept_progress_reward,
-        weight=2.0,
+        weight=0.5,
         params={"side": 1, "max_progress": 0.02},
     )
-    completed_step = RewTerm(func=mdp.agent_completed_step_reward, weight=1.0, params={"side": 1})
+    both_feet_intercept_progress = RewTerm(
+        func=mdp.agent_both_feet_intercept_progress_reward,
+        weight=4.0,
+        params={"side": 1, "max_progress": 0.02},
+    )
+    completed_gait_cycle = RewTerm(
+        func=mdp.agent_completed_gait_cycle_reward,
+        weight=2.0,
+        params={"side": 1},
+    )
+    stance_stretch = RewTerm(func=mdp.agent_stance_stretch_cost, weight=-1.0, params={"side": 1})
     lean_without_step = RewTerm(
         func=mdp.agent_lean_without_step_cost,
         weight=-0.5,
@@ -455,7 +475,11 @@ class DualAgentBadmintonEnvCfg(ManagerBasedRLEnvCfg):
     base_intercept_support_progress_scale = 0.005
     base_intercept_foot_landing_clearance = 0.0175
     base_intercept_min_step_length = 0.08
+    base_intercept_min_trailing_step_length = 0.06
     base_intercept_min_completed_support_progress = 0.03
+    base_intercept_min_gait_cycle_progress = 0.05
+    base_intercept_max_extra_stance_span = 0.18
+    base_intercept_stance_stretch_scale = 0.12
     base_intercept_lean_min_target_distance = 0.25
     base_intercept_lean_min_root_speed = 0.15
     base_intercept_lean_max_support_speed = 0.03

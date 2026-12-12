@@ -264,9 +264,24 @@ def agent_footstep_intercept_progress_reward(
     return torch.clamp(env.footstep_intercept_progress[:, side] / scale, min=-1.0, max=1.0)
 
 
-def agent_completed_step_reward(env: ManagerBasedRLEnv, side: int) -> torch.Tensor:
-    """Reward one completed, directed landing step exactly once."""
-    return env.completed_step_event[:, side].float() * _event_scale(env)
+def agent_both_feet_intercept_progress_reward(
+    env: ManagerBasedRLEnv,
+    side: int,
+    max_progress: float = 0.02,
+) -> torch.Tensor:
+    """Reward progress of the lagging foot toward the locked stance target."""
+    scale = max(float(max_progress), 1.0e-6)
+    return torch.clamp(env.both_feet_intercept_progress[:, side] / scale, min=-1.0, max=1.0)
+
+
+def agent_completed_gait_cycle_reward(env: ManagerBasedRLEnv, side: int) -> torch.Tensor:
+    """Reward a lead step followed by a directed trailing-foot landing once."""
+    return env.completed_gait_cycle_event[:, side].float() * _event_scale(env)
+
+
+def agent_stance_stretch_cost(env: ManagerBasedRLEnv, side: int) -> torch.Tensor:
+    """Penalize leaving the trailing foot behind after the lead foot lands."""
+    return env.stance_stretch[:, side]
 
 
 def agent_lean_without_step_cost(env: ManagerBasedRLEnv, side: int) -> torch.Tensor:
